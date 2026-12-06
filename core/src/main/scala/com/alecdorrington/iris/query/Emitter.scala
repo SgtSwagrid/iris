@@ -14,13 +14,14 @@ import scala.collection.mutable
 
 /**
   * What an answer's streams have been given: each one's elements so far, by its
-  * name, and how the answer ended, once it has, as every stream of it then
-  * does. Every element is kept for as long as the answer is, so that a stream
-  * reads alike however often.
+  * name, the streams that ended alone, and how the answer ended, once it has,
+  * as every stream of it still going then does. Every element is kept for as
+  * long as the answer is, so that a stream reads alike however often.
   */
 private[iris] final case class Emitted
   (
     elements: Map[String, Vector[Any]] = Map.empty,
+    closed: Set[String] = Set.empty,
     end: Option[Either[Throwable, Unit]] = None,
   ):
 
@@ -33,6 +34,14 @@ private[iris] final case class Emitted
   def ended(outcome: Either[Throwable, Unit]): Emitted =
     if end.isDefined then this else copy(end = Some(outcome))
 
+  /** Whether a stream takes no more, having ended alone or as the answer did. */
+  def over(stream: String): Boolean = closed(stream) || end.isDefined
+
+  /** What a stream fails with: what the answer did, unless it ended before. */
+  def failure(stream: String): Option[Throwable] = end
+    .flatMap(_.left.toOption)
+    .filterNot(_ => closed(stream))
+
 /**
   * What an answer's streams have been given, held in one cell, which the reader
   * of the answer's responses changes and its streams follow.
@@ -43,23 +52,24 @@ private[iris] final class Emissions[F[_] : Async]
   def feed(stream: String, element: Any): F[Unit] =
     emitted.update(_.fed(stream, element))
 
-  def end(outcome: Either[Throwable, Unit]): F[Unit] = emitted
-    .update(_.ended(outcome))
-    .void
+  /** Ends one stream alone, the others going on. */
+  def close(stream: String): F[Unit] =
+    emitted.update(now => now.copy(closed = now.closed + stream))
+
+  def end(outcome: Either[Throwable, Unit]): F[Unit] =
+    emitted.update(_.ended(outcome))
 
   /**
     * The stream of a name: every element given it, from the first, however
-    * often it is read, ending as the answer does.
+    * often it is read, ending when it is closed, or else as the answer does.
     */
   def live(stream: String): Stream[F, Any] = emitted
     .discrete
-    .takeThrough(_.end.isEmpty)
+    .takeThrough(!_.over(stream))
     .zipWithPrevious
     .flatMap((previous, now) =>
       Stream.emits(now.of(stream).drop(previous.fold(0)(_.of(stream).size))) ++
-        Stream
-          .fromOption(now.end.flatMap(_.left.toOption))
-          .flatMap(Stream.raiseError[F]),
+        Stream.fromOption(now.failure(stream)).flatMap(Stream.raiseError[F]),
     )
 
 private[iris] object Emissions:
@@ -76,8 +86,10 @@ private[iris] object Emissions:
   * stream within an element is written as a handle, a name of the model's
   * choosing, to which later calls then emit. The answer is given as soon as
   * `root` is, and each stream fed as its calls arrive, in a fiber of its own,
-  * round after round, the tools the model asks for between them run, until it
-  * calls `done` in a response asking for nothing more, or stops calling tools.
+  * round after round, the tools the model asks for between them run. A call of
+  * `done` naming a stream ends that one alone, and the answer is over once a
+  * response asking for nothing more calls `done` naming none, or leaves no
+  * stream going, or the model stops calling tools.
   */
 private[iris] final class Emitter[F[_] : Async, A]
   (
@@ -96,21 +108,34 @@ private[iris] final class Emitter[F[_] : Async, A]
 
   /**
     * How far the answer has come: the streams that take elements, by name, each
-    * with its elements' schema, the elements taken, and the refusals in a row
-    * since the last.
+    * with its elements' schema, those that have ended, the elements taken, and
+    * the refusals in a row since the last.
     */
   private final case class Progress
     (
       named: Map[String, Schema[?]],
+      closed: Set[String] = Set.empty,
       taken: Int = 0,
       wrong: Int = 0,
+    ):
+
+    /** This with a stream ended, taking no more. */
+    def closing(stream: String): Progress = copy(
+      named = named - stream,
+      closed = closed + stream,
     )
+
+    /** Whether the model has begun its answer, by an element or an end. */
+    def begun: Boolean = taken > 0 || closed.nonEmpty
+
+    /** This after a call that could not be taken. */
+    def mistaken: Progress = copy(wrong = wrong + 1)
 
   /**
     * One response's calls, as they arrive: what the model is told of each, or
-    * `None` for a tool to run, whether an emission in it was refused, after
-    * which every later one is too, so that elements arrive in order, and
-    * whether it called [[Emitter.done]].
+    * `None` for a tool to run, whether a call of Iris's own in it was refused,
+    * after which every later one is too, so that elements arrive in order, and
+    * whether it called [[Emitter.done]] naming no stream.
     */
   private final case class Turn
     (
@@ -122,8 +147,12 @@ private[iris] final class Emitter[F[_] : Async, A]
     def said(call: MessagePart.ToolCall, word: String): Turn =
       copy(told = told :+ (call -> Some(word)))
 
-    /** Whether it says the answer is over, with nothing to run or give again. */
-    def ends: Boolean = done && !refused && told.forall(_._2.isDefined)
+    /** This with a call refused, told why. */
+    def refusing(call: MessagePart.ToolCall, why: String): Turn =
+      said(call, why).copy(refused = true)
+
+    /** Whether it leaves nothing to run or give again. */
+    def settled: Boolean = !refused && told.forall(_._2.isDefined)
 
   /**
     * The answer: the stream `root` itself where it is one, given at once, and
@@ -217,20 +246,36 @@ private[iris] final class Emitter[F[_] : Async, A]
       (progress, turn.said(call, Emitter.skipped)).pure[F]
     case Emitter.name => emitted(progress, call).map:
         case (progress, None)      => (progress, turn.said(call, Emitter.taken))
-        case (progress, Some(why)) => (
-            progress.copy(wrong = progress.wrong + 1),
-            turn.said(call, why).copy(refused = true),
-          )
-    case Emitter.done => (
-        progress,
-        turn
-          .said(
-            call,
-            if turn.refused then Emitter.skipped else Emitter.unfinished,
-          )
-          .copy(done = true),
-      ).pure[F]
+        case (progress, Some(why)) =>
+          (progress.mistaken, turn.refusing(call, why))
+    case Emitter.done if turn.refused =>
+      (progress, turn.said(call, Emitter.skipped)).pure[F]
+    case Emitter.done => Emitter.ending(call.arguments) match
+        case Right(None) =>
+          (progress, turn.said(call, Emitter.unfinished).copy(done = true))
+            .pure[F]
+        case Right(Some(stream)) => closed(progress, stream) match
+            case Right(progress) => emissions
+                .close(stream)
+                .as((progress, turn.said(call, Emitter.taken)))
+            case Left(why) => (progress.mistaken, turn.refusing(call, why))
+                .pure[F]
+        case Left(why) => (progress.mistaken, turn.refusing(call, why)).pure[F]
     case _ => (progress, turn.copy(told = turn.told :+ (call -> None))).pure[F]
+
+  /**
+    * The progress once a stream is said to have ended, or why it cannot be: a
+    * stream no handle names yet, or `root` before it has the answer, where the
+    * answer is no stream itself.
+    */
+  private def closed
+    (progress: Progress, stream: String)
+    : Either[String, Progress] =
+    if progress.closed(stream) then Right(progress)
+    else if !progress.named.contains(stream) then Left(Emitter.unnamed(stream))
+    else if stream == Emitter.root && !schema.streamed then
+      Left(Emitter.unfinished)
+    else Right(progress.closing(stream))
 
   /**
     * Feeds a call's elements to the stream it names, in order, up to the first
@@ -247,7 +292,10 @@ private[iris] final class Emitter[F[_] : Async, A]
       progress
         .named
         .get(stream)
-        .toRight(Emitter.unnamed(stream))
+        .toRight(
+          if progress.closed(stream) then Emitter.over(stream)
+          else Emitter.unnamed(stream),
+        )
         .map((stream, _, elements)),
     )
     .fold(
@@ -256,8 +304,11 @@ private[iris] final class Emitter[F[_] : Async, A]
         elements
           .zipWithIndex
           .foldLeftM((progress, none[String])):
-            case ((progress, None), (json, index)) =>
-              read(element, json, progress.named.keySet).fold(
+            case ((progress, None), (json, index)) => read(
+                element,
+                json,
+                progress.named.keySet ++ progress.closed,
+              ).fold(
                 why => (progress, Emitter.refused(index, why).some).pure[F],
                 (value, named) =>
                   emissions
@@ -282,8 +333,7 @@ private[iris] final class Emitter[F[_] : Async, A]
     : Either[String, (Any, Map[String, Schema[?]])] =
     val named = mutable.Map.empty[String, Schema[?]]
     def opened(name: String, of: Schema[?]): Either[String, Any] =
-      if name == Emitter.root || taken(name) || named.contains(name) then
-        Left(Emitter.renamed(name))
+      if taken(name) || named.contains(name) then Left(Emitter.renamed(name))
       else
         named += name -> of
         Right(emissions.live(name))
@@ -291,7 +341,7 @@ private[iris] final class Emitter[F[_] : Async, A]
 
   /**
     * The progress once a stream takes an element naming more: an answer that is
-    * no stream itself is the one element `root` takes.
+    * no stream itself is the one element `root` takes, which then ends.
     */
   private def took
     (
@@ -299,11 +349,16 @@ private[iris] final class Emitter[F[_] : Async, A]
       stream: String,
       named: Map[String, Schema[?]],
     )
-    : Progress = Progress(
-    (if stream == Emitter.root && !schema.streamed then progress.named - stream
-     else progress.named) ++ named,
-    progress.taken + 1,
-  )
+    : Progress =
+    val rest =
+      if stream == Emitter.root && !schema.streamed then
+        progress.closing(stream)
+      else progress
+    rest.copy(
+      named = rest.named ++ named,
+      taken = rest.taken + 1,
+      wrong = 0,
+    )
 
   /**
     * Goes on from a round's response as it and its calls say: failing, ending
@@ -323,13 +378,16 @@ private[iris] final class Emitter[F[_] : Async, A]
     val conversation = request.conversation.modelSays(response)
     val rounds       = done :+ Emitter.Round(sent.toList, conversation)
     val silent       = turn.told.isEmpty
-    val ends         = turn.ends && (schema.streamed || progress.taken > 0)
+    // Over where it said so, its answer given, or left no stream going.
+    val ends = turn.settled &&
+      (turn.done && (schema.streamed || progress.taken > 0) ||
+      progress.named.isEmpty)
     Option
       .when(progress.wrong >= attempts)(Emitter.hopeless(progress.wrong))
       .orElse(ValueReader.cut(response))
       .orElse(
         Option
-          .when(silent && progress.taken == 0)(
+          .when(silent && !progress.begun)(
             ValueReader
               .hopeless(response)
               .orElse(Option.when(sent.size >= attempts)(Emitter.unanswered)),
@@ -342,8 +400,8 @@ private[iris] final class Emitter[F[_] : Async, A]
         ),
       ) match
         case Some(why) => unreadable(done, sent, why)
-        case None if ends || silent && progress.taken > 0 => finished(rounds)
-        case None if silent                               =>
+        case None if ends || silent && progress.begun => finished(rounds)
+        case None if silent                           =>
           round(
             request.copy(conversation =
               ValueReader.corrected(
@@ -509,7 +567,10 @@ private[iris] object Emitter:
     */
   val name: String = "emit"
 
-  /** The name of the tool through which the model says it is done. */
+  /**
+    * The name of the tool through which the model says a stream has been given
+    * its last element, or, naming none, that every stream has.
+    */
   val done: String = "done"
 
   /**
@@ -541,12 +602,14 @@ private[iris] object Emitter:
   val skipped: String =
     "Not read, as an element before it could not be: emit again from that one."
 
-  /** What the model is told of elements for a stream that takes none. */
+  /** What the model is told of a stream no handle names yet. */
   def unnamed(stream: String): String =
-    if stream == root then s"`$root` takes one element, which it has."
-    else
-      s"No stream named `$stream` takes elements yet: emit the element " +
-        s"holding its handle, \"${ Schema.handle }$stream\", before its own."
+    s"There is no stream named `$stream` yet: emit the element holding its " +
+      s"handle, \"${ Schema.handle }$stream\", before its own."
+
+  /** What the model is told of elements for a stream that has ended. */
+  def over(stream: String): String =
+    s"The stream `$stream` has ended, so takes no more elements."
 
   /** What the model is told of a handle naming a stream as another does. */
   def renamed(stream: String): String =
@@ -557,6 +620,11 @@ private[iris] object Emitter:
   val garbled: String =
     "Its arguments could not be read: give `stream`, the name of a stream, " +
       "and `elements`, an array of its next elements."
+
+  /** What the model is told of a call of [[done]] whose arguments are wrong. */
+  val misdone: String =
+    "Its arguments could not be read: give `stream`, the name of the stream " +
+      "that has ended, or nothing once every stream has."
 
   /** What a response giving no answer is told, and fails as. */
   val unanswered: String = s"It gave no answer through the `$name` tool."
@@ -594,13 +662,16 @@ private[iris] object Emitter:
             s"\"${ Schema.handle }words\". Then emit that stream's elements " +
             "to that name, in order, each conforming to the schema its " +
             "`stream` gives. A stream takes elements only once the element " +
-            "holding its handle has been emitted. ",
+            "holding its handle has been emitted. As soon as a stream has " +
+            s"its last element, call `$done` with its name, so that it ends " +
+            "before the rest of your answer does. ",
         )
         .orEmpty +
       "Emit each element as soon as you can, calling any other tool only " +
       "when the next element needs it. You may give several elements in a " +
       "call, and make several calls at once. Once every element of every " +
-      s"stream has been emitted, call `$done` in that same reply, then stop."
+      s"stream has been emitted, call `$done`, naming no stream, in that same " +
+      "reply, then stop."
 
   /**
     * Refuses, beside `emit`, a tool for the host to run, as an answer already
@@ -629,9 +700,10 @@ private[iris] object Emitter:
 
   /**
     * The tools: this, taking a stream's name and its next elements, each an
-    * element of one of the answer's streams, then [[done]], taking nothing. The
-    * elements' schema is as a provider's tool takes one, with no keyword of
-    * Iris's own, a stream within an element being its handle, a string.
+    * element of one of the answer's streams, then [[done]], taking the name of
+    * a stream that has ended, or nothing once every stream has. The elements'
+    * schema is as a provider's tool takes one, with no keyword of Iris's own, a
+    * stream within an element being its handle, a string.
     */
   def tools(schema: Schema[?]): List[Tool] =
     val json = plain(
@@ -672,10 +744,18 @@ private[iris] object Emitter:
       ),
       Tool(
         done,
-        "Says that every element of every stream of your answer has been given.",
+        "Says that a stream of your answer has been given its last element, or, naming none, that every stream has.",
         Json.obj(
           "type"       -> Json.fromString("object"),
-          "properties" -> Json.obj(),
+          "properties" -> Json.obj(
+            "stream" -> Json.obj(
+              "type"        -> Json.fromString("string"),
+              "description" -> Json.fromString(
+                "The name of the stream that has ended, as `emit` takes it. " +
+                  "Leave it out once every stream has.",
+              ),
+            ),
+          ),
         ),
       ),
     )
@@ -702,6 +782,18 @@ private[iris] object Emitter:
       (stream: String, elements: List[Json]) =>
         stream.stripPrefix(Schema.handle) -> elements,
     )
+
+  /**
+    * The stream a call of [[done]] says has ended, by its name or its handle,
+    * `None` where it names none, so says every stream has, or why it says
+    * neither.
+    */
+  def ending(arguments: String): Either[String, Option[String]] =
+    parse(arguments)
+      .toOption
+      .flatMap(_.hcursor.get[Option[String]]("stream").toOption)
+      .map(_.map(_.stripPrefix(Schema.handle)).filter(_.nonEmpty))
+      .toRight(misdone)
 
   /** What a call of a tool no one runs is told. */
   def unknown(call: MessagePart.ToolCall): MessagePart.ToolResult = MessagePart

@@ -140,9 +140,14 @@ what every module shares.
   elements have come, it ends the value, as the model stopping does. JSON written as text is no longer read for
   such a type, nor is there an empty-array special case: an empty stream is `done` alone. A response cut off or
   stopped still feeds the elements of its whole calls before the value fails, and a failure carries every
-  round's responses. Every stream of a value ends when the value does (`Emitted.end`, one end for all), there
-  being no way to say one alone has ended: adding one (`done` naming streams) was left for when a host needs
-  it, as nested streams read in turn only finish together. The streams' elements and end are one `SignallingRef`
+  round's responses. A stream ends alone once `done` names it (`Emitted.closed`; the user asked for a stop per
+  stream, 2026-12-06, given as an optional `stream` of `done` rather than a third tool and a third reserved
+  name), so that nested streams may be read each to its end in turn, and takes no more (`Emitter.over`); a
+  stream that ended before its answer failed ends as it was given. Every other ends when the value does
+  (`Emitted.end`), which is at a settled response (`Turn.settled`: nothing refused, no tool to run) calling
+  `done` with no name, or leaving no stream going (`Progress.named` empty), as nothing more could then be
+  emitted. An answer that is no stream is `root`'s one element, after which `root` has ended, so a second is
+  refused as any emission to an ended stream is. The streams' elements and ends are one `SignallingRef`
   of an immutable `Emitted` (`Emissions`; never a `Channel`, which serves one reader), so a stream reads alike
   however often. The model is told `root`'s element schema in the schema prompt's place (`Emitter.prompt`), a
   stream in it being `{"type":"string","stream":<its elements' schema>}`, and of handles only where it has any.
