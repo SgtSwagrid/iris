@@ -2,7 +2,6 @@ package com.alecdorrington.iris
 package query
 
 import cats.syntax.all.*
-import com.alecdorrington.cadmus.Scaladoc
 import fs2.Stream
 import io.circe.{Decoder, DecodingFailure, Encoder, HCursor, Json, JsonObject}
 import io.circe.DecodingFailure.Reason
@@ -53,12 +52,8 @@ import scala.util.NotGiven
   * `Tree[String]` are each defined.
   *
   * The schema describes a derived type, each of its cases and each of its
-  * fields as its Scaladoc does: a type or case by its description, and a field
-  * by its class's `@param` tag, followed by its type's description. Code
-  * examples are left out, and links written as their labels. A comment is read
-  * only where its type is compiled alongside, as it always is for
-  * `derives Schema`, or anywhere under `-Xread-docs`, and never under
-  * `-Xdrop-docs`.
+  * fields in the words of its [[prompt]], a field's followed by its type's.
+  * Nothing else describes one: a comment says nothing to the model.
   *
   * In JavaScript, a reply's numbers are read as doubles, so a `Long`, `BigInt`
   * or `BigDecimal` beyond 2^53^ is read imprecisely.
@@ -140,7 +135,7 @@ final class Schema[A] private (
 
   /**
     * Writes and reads another type as this one, with the same schema, as for a
-    * wrapper of a value. The other type's Scaladoc describes it, where it has
+    * wrapper of a value. The other type's [[prompt]] describes it, where it has
     * one, and otherwise this type's.
     *
     * @tparam B
@@ -162,7 +157,8 @@ final class Schema[A] private (
     * Writes and reads another type as this one, with the same schema, refusing
     * some values read, as for a number within bounds. The model is told why a
     * value was refused, as for any other that could not be read. The other
-    * type's Scaladoc describes it, where it has one, and otherwise this type's.
+    * type's [[prompt]] describes it, where it has one, and otherwise this
+    * type's.
     *
     * @tparam B
     *   The other type.
@@ -181,13 +177,13 @@ final class Schema[A] private (
       to,
       from,
       TypeName.of[B],
-      Schema.documented[B].flatMap(_.description),
+      Prompts.of[B].description,
     )
 
   /**
     * Describes this type's values in words, as of bounds an [[emap]] keeps them
-    * within, beside whatever else describes them: the type's Scaladoc, or the
-    * `@param` of a field of the type.
+    * within, beside whatever else describes them: the type's [[prompt]], or
+    * that of a field of the type.
     *
     * @param text
     *   The words.
@@ -203,7 +199,7 @@ final class Schema[A] private (
 
   /**
     * A type converted from this one, as this one is but for its name and its
-    * own Scaladoc, and still defined where it recurs through this one.
+    * own [[prompt]], and still defined where it recurs through this one.
     */
   private def converted[B]
     (
@@ -434,7 +430,7 @@ object Schema extends DerivedSchemas:
       inline mirror match
         case sum: Mirror.SumOf[A] => union(
             TypeName.of[A],
-            documented[A].flatMap(_.description),
+            Prompts.of[A].description,
             labels[sum.MirroredElemLabels],
             instances(summonAll[Tuple.Map[sum.MirroredElemTypes, Schema]]),
             sum.ordinal,
@@ -442,7 +438,7 @@ object Schema extends DerivedSchemas:
           )
         case product: Mirror.ProductOf[A] => record(
             TypeName.of[A],
-            documented[A],
+            Prompts.of[A],
             labels[product.MirroredElemLabels],
             instances(summonAll[Tuple.Map[product.MirroredElemTypes, Schema]]),
             Defaults.of[A],
@@ -559,14 +555,6 @@ object Schema extends DerivedSchemas:
       value => tests.indexWhere(_(value)),
       definable = false,
     )
-
-  /**
-    * A type's Scaladoc in plain words, read by Cadmus where the type is
-    * compiled alongside, and never under `-Xdrop-docs`.
-    */
-  private inline def documented[A]: Option[Scaladoc] = Scaladoc
-    .of[A]
-    .map(_.plain)
 
   private inline def labels[Labels <: Tuple]: List[String] =
     constValueTuple[Labels].toList.asInstanceOf[List[String]]
@@ -737,7 +725,7 @@ object Schema extends DerivedSchemas:
   private def record[A]
     (
       name: TypeName,
-      doc: Option[Scaladoc],
+      prompts: Prompts,
       labels: List[String],
       schemas: => List[Schema[?]],
       defaults: List[Option[() => Any]],
@@ -751,7 +739,7 @@ object Schema extends DerivedSchemas:
         Field(
           label,
           schema,
-          doc.flatMap(_.params.get(label)),
+          prompts.fields.get(label),
           default,
         ),
       )
@@ -782,7 +770,7 @@ object Schema extends DerivedSchemas:
       fields.map(field => Part(field.schema, member(field.label))),
       definable = true,
       fieldless = labels.isEmpty,
-      description = doc.flatMap(_.description),
+      description = prompts.description,
     )
 
   /**

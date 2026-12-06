@@ -295,8 +295,7 @@ class SchemaSuite extends FunSuite:
   test("a type needs no derives clause, nor do the types of its fields"):
     assertEquals(
       Schema[Customer].json,
-      json("""{"description":"Derived wherever it is needed, as is the address it holds.",
-        "type":"object","properties":{
+      json("""{"type":"object","properties":{
         "name":{"type":"string"},
         "address":{"type":"object","properties":{"city":{"type":"string"}},
           "required":["city"],"additionalProperties":false}},

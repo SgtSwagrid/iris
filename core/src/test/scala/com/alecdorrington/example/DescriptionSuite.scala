@@ -7,69 +7,68 @@ import io.circe.parser.parse
 import munit.FunSuite
 
 /**
-  * A review of a piece of writing.
-  *
-  * {{{
-  * Review("Clear.", Mood.Pleased, Verdict.Accept)
-  * }}}
-  *
-  * Kept short.
+  * A review, whose comments the model is never told.
   *
   * @param summary
-  *   The review in a sentence, as the [[Mood]] allows and
-  *   [[Verdict.Revise any changes]] need.
-  *
-  * @param mood
-  *   How the reviewer felt.
+  *   Not what describes it.
   */
+@prompt("A review of a piece of writing.")
 final case class Review
   (
+    @prompt("The review in a sentence.")
     summary: String,
+    @prompt(text = Words.mood)
     mood: Mood,
     verdict: Verdict,
   )
   derives Schema
 
-/** How a reader may feel. */
+object Words:
+
+  final val mood = "How the reviewer " + "felt."
+
+@prompt("How a reader may feel.")
 enum Mood derives Schema:
 
-  /** Glad to have read it. */
+  @prompt("Glad to have read it.")
   case Pleased
 
+  /** No more than a comment. */
   case Indifferent
 
-/** What should become of a piece. */
+@prompt("What should become of a piece.")
 sealed trait Verdict derives Schema
 
 object Verdict:
 
-  /** Published as it is. */
+  @prompt("Published as it is.")
   case object Accept extends Verdict
 
-  /**
-    * Sent back for changes.
-    *
-    * @param changes
-    *   The changes asked for.
-    */
-  final case class Revise(changes: List[String]) extends Verdict
+  @prompt("Sent back for changes.")
+  final case class Revise
+    (
+      @prompt("The changes asked for.")
+      changes: List[String],
+    )
+    extends Verdict
 
-/**
-  * A section of a document.
-  *
-  * @param parts
-  *   The sections within it.
-  */
-final case class Section(heading: String, parts: List[Section]) derives Schema
+@prompt("A section of a document.")
+final case class Section
+  (
+    heading: String,
+    @prompt("The sections within it.")
+    parts: List[Section],
+  )
+  derives Schema
 
-/** A rating out of five. */
+@prompt("A rating out of five.")
 final case class Rating(stars: Int)
 
 object Rating:
 
   given Schema[Rating] = Schema[Int].imap(Rating(_))(_.stars)
 
-/** A grade. */
+@prompt("A grade.")
 final case class Grade(value: Int)
 
 object Grade:
@@ -78,13 +77,28 @@ object Grade:
     .imap(Grade(_))(_.value)
     .described("A whole number from 1 to 10.")
 
-/**
-  * A marked essay.
-  *
-  * @param grade
-  *   Out of ten, where five is passable.
-  */
-final case class Marked(grade: Grade) derives Schema
+@prompt("A marked essay.")
+final case class Marked
+  (
+    @prompt("Out of ten, where five is passable.")
+    grade: Grade,
+  )
+  derives Schema
+
+// Scalafmt would run the two together on one line.
+// format: off
+@prompt("A pair of a kind.")
+@prompt("Its halves are alike.")
+// format: on
+final case class Pair[A]
+  (
+    @prompt("The first of them.")
+    first: A,
+    second: A,
+  )
+
+/** An aside, described by nothing. */
+final case class Aside(text: String) derives Schema
 
 class DescriptionSuite extends FunSuite:
 
@@ -104,17 +118,34 @@ class DescriptionSuite extends FunSuite:
     "required":["changes"],"additionalProperties":false}},
     "required":["Revise"],"additionalProperties":false}""")
 
-  test("a case class is described by its scaladoc, and its fields by tags"):
+  test("a case class is described by its prompts, and its fields by theirs"):
     val schema = Schema[Review].json.hcursor
     assertEquals(
       schema.get[String]("description"),
-      Right("A review of a piece of writing.\n\nKept short."),
+      Right("A review of a piece of writing."),
     )
     assertEquals(
       schema.downField("properties").downField("summary").focus,
       Some(json("""{
-        "description":"The review in a sentence, as the Mood allows and any changes need.",
+        "description":"The review in a sentence.",
         "type":"string"}""")),
+    )
+
+  test("a comment describes nothing"):
+    assertEquals(
+      Schema[Aside].json,
+      json("""{"type":"object","properties":{"text":{"type":"string"}},
+        "required":["text"],"additionalProperties":false}"""),
+    )
+
+  test("a type derived where it is needed is described, whatever it holds"):
+    assertEquals(
+      Schema[Pair[Int]].json,
+      json("""{"description":"A pair of a kind.\n\nIts halves are alike.",
+        "type":"object","properties":{
+          "first":{"description":"The first of them.","type":"integer"},
+          "second":{"type":"integer"}},
+        "required":["first","second"],"additionalProperties":false}"""),
     )
 
   test("a field is described in its own words, then its type's"):
@@ -168,7 +199,7 @@ class DescriptionSuite extends FunSuite:
         "required":["heading","parts"],"additionalProperties":false}}}"""),
     )
 
-  test("a converted type is described by its own scaladoc"):
+  test("a converted type is described by its own prompt"):
     assertEquals(
       Schema[Rating].json,
       json("""{"description":"A rating out of five.","type":"integer"}"""),
@@ -182,7 +213,7 @@ class DescriptionSuite extends FunSuite:
       """{"summary":"Clear.","mood":"Pleased","verdict":{"Accept":{}}}""",
     )
 
-  test("words a type is described in stay beside its scaladoc and a field's"):
+  test("words a type is described in stay beside its prompt and a field's"):
     assertEquals(
       Schema[Grade].json.hcursor.get[String]("description"),
       Right("A grade.\n\nA whole number from 1 to 10."),
