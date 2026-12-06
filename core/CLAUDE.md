@@ -126,13 +126,21 @@ what every module shares.
   which is stripped). So a stream may lie anywhere, within a list, a map or another stream, and recursive
   types need nothing more. Emission is breadth first (the user's rule): a name takes elements only once an
   element holding its handle was taken (`Progress.named`, name to elements' schema), and one emitted to earlier
-  is refused (`Emitter.unnamed`), as is a handle naming a stream as another does, or `root` (`Emitter.renamed`),
-  and a second element for a `root` that is no stream. A schema's decoder is built from what opens a handle's
-  stream (`Schema.Streams`, `reading(streams)`, its parts' likewise), and only a stream's calls it; the public
-  `decoder` opens none (`Schema.unopened`), so reads no stream. Circe's decoders give a value alone, so the
-  names an element's handles give are gathered in a `mutable.Map` local to `Emitter.read`, the one place state
-  is mutated, kept to that method: weighed against a second, pure traversal on every `Schema` combinator, which
-  could disagree with the decoder. An element is decoded when its call arrives, by the decoder a whole reply's
+  is refused (`Emitter.unnamed`), as is a handle naming a stream as another does, `root` among them
+  (`Emitter.renamed`). A schema's decoder is built from what gives a handle's stream, by its name
+  (`Schema.Streams`, `reading(streams)`, its parts' likewise), and only a stream's calls it; the public `decoder` is given none
+  (`Schema.unopened`), so reads no stream. Circe's decoders give a value alone, so the names an element's
+  handles give, each with its elements' schema, are found by a second, pure walk of its JSON
+  (`Schema.handles`), each schema saying where its parts' values lie in its own (`Schema.Part.values`): the
+  user asked for this in place of a `mutable.Map` filled by the decoder's callback (2026-12-06), if it cost no
+  speed. It costs none, as the walk runs only for an element whose schema holds a stream and enters only the
+  parts that do, so a stream's plain elements are never walked. Its price is that the walk and the decoder
+  must agree on where values lie: where a tagged union's JSON holds two cases, the walk finds the handles of
+  both and the decoder reads the first, which only registers a name whose stream nobody holds. A new `Schema`
+  combinator must give its parts' `values`, which `LiveValueSuite` checks for each kind (a handle the walk
+  missed would have its elements refused). Threading the names through every decoder's result instead (a
+  writer) was weighed and left, as it allocates on every node of every value read, streamed or not. An
+  element is decoded when its call arrives, by the decoder a whole reply's
   would be, and one that cannot be read is told back (`Emitter.refused`, with its index, those before it in the
   call taken), the reply's later emits refused unread (`Emitter.skipped`) so that elements keep their order,
   up to `maxAttempts` refusals in a row, a query's as an agent's. A response calling no tool before anything is
@@ -140,16 +148,25 @@ what every module shares.
   elements have come, it ends the value, as the model stopping does. JSON written as text is no longer read for
   such a type, nor is there an empty-array special case: an empty stream is `done` alone. A response cut off or
   stopped still feeds the elements of its whole calls before the value fails, and a failure carries every
-  round's responses. Every stream of a value ends when the value does (`Emitted.end`, one end for all), there
-  being no way to say one alone has ended: adding one (`done` naming streams) was left for when a host needs
-  it, as nested streams read in turn only finish together. The streams' elements and end are one `SignallingRef`
+  round's responses. A stream ends alone once `done` names it (`Emitted.closed`; the user asked for a stop per
+  stream, 2026-12-06, given as an optional `stream` of `done` rather than a third tool and a third reserved
+  name), so that nested streams may be read each to its end in turn, and takes no more (`Emitter.over`); a
+  stream that ended before its answer failed ends as it was given. Every other ends when the value does
+  (`Emitted.end`), which is at a settled response (`Turn.settled`: nothing refused, no tool to run) calling
+  `done` with no name, or leaving no stream going (`Progress.named` empty), as nothing more could then be
+  emitted. An answer that is no stream is `root`'s one element, after which `root` has ended, so a second is
+  refused as any emission to an ended stream is. The streams' elements and ends are one `SignallingRef`
   of an immutable `Emitted` (`Emissions`; never a `Channel`, which serves one reader), so a stream reads alike
-  however often. The model is told `root`'s element schema in the schema prompt's place (`Emitter.prompt`), a
-  stream in it being `{"type":"string","stream":<its elements' schema>}`, and of handles only where it has any.
-  `emit`'s `elements` are typed too, as any of the answer's streams' elements (`Schema.any`, `$defs` hoisted),
-  with `stream` taken out (`Emitter.plain`): Gemini is taken to refuse an array with untyped items, and a keyword
-  it does not know, though neither was measured, so the schema is sent twice. Unverified against a live model:
-  the new prompt and tool were tested only against scripted replies (no API key where it was written), so
-  measure before relying on it, Gemini's `anyOf` items above all. A value that is itself a stream is given before
+  however often. The model is told the schema once, as `emit`'s `elements` (the user asked that it not be sent twice,
+  2026-12-06): any of the answer's streams' elements (`Schema.any`, `$defs` hoisted), each under a `title`, its
+  type's short name, and a stream within one a string described as the handle of a stream of that title, so
+  that only standard keywords say which schema a stream's elements keep to. The prompt (`Emitter.prompt`) holds
+  no schema, only `root`'s title and how to emit, and of handles only where the answer has any. The tool keeps
+  the schema, not the prompt, as Gemini refuses an array with no `items`, or an `items` with no type (its
+  documented errors, found by search, unmeasured), so `elements` could not be left untyped for it. A type met
+  again only through a stream is not within its own JSON, so is not defined in `$defs` for that
+  (`Schema.recurring`). Two element types sharing a short name share a title, which is left as it is.
+  Unverified against a live model: the prompt and tools were tested only against scripted replies (no API key
+  where they were written), so measure before relying on them, Gemini's `anyOf` items above all. A value that is itself a stream is given before
   any request, so its request's failure reaches its stream, not `send`. The encoder of a stream still throws (a
   stream cannot be said without being run), and `F` must be the client's (the cast is unchecked).

@@ -222,6 +222,13 @@ class LiveValueSuite extends FunSuite:
   private val done: PromptEvent =
     called(MessagePart.ToolCall("done-1", "done", "{}"))
 
+  /** A call saying one stream has been given its last element. */
+  private def ends(stream: String): PromptEvent = called(MessagePart.ToolCall(
+    s"done-$stream",
+    "done",
+    Json.obj("stream" -> Json.fromString(stream)).noSpaces,
+  ))
+
   private val stop     = Stream(ended(StopReason.Completed))
   private val toolStop = Stream(ended(StopReason.ToolCall))
 
@@ -532,7 +539,7 @@ class LiveValueSuite extends FunSuite:
               List(garbled),
             ) =>
             assert(
-              unnamed.contains("No stream named `w`"),
+              unnamed.contains("no stream named `w`"),
               unnamed,
             )
             assert(
@@ -541,7 +548,7 @@ class LiveValueSuite extends FunSuite:
             )
             assertEquals(taken, "ok")
             assert(
-              twice.contains("`root` takes one element"),
+              twice.contains("`root` has ended"),
               twice,
             )
             assert(
@@ -1128,24 +1135,19 @@ class LiveValueSuite extends FunSuite:
           .downField("elements")
           .downField("items")
           .focus
+        def titled[A : Schema as A](title: String): Json =
+          A.json.deepMerge(Json.obj("title" -> title.asJson))
         assertEquals(
           items(tools.head(1)),
-          Some(Schema[Word].json),
+          Some(titled[Word]("Word")),
         )
-        // Any of its streams' elements, a stream within one its handle alone.
+        // Any of its streams' elements, each under its title.
         assertEquals(
           items(tools(1).head),
           Some(Json.obj(
             "anyOf" -> Json.arr(
-              Schema[Verse]
-                .json
-                .hcursor
-                .downField("properties")
-                .downField("lines")
-                .withFocus(_.mapObject(_.remove("stream")))
-                .top
-                .get,
-              Schema[String].json,
+              titled[Verse]("Verse"),
+              titled[String]("String"),
             ),
           )),
         ),
@@ -1292,6 +1294,118 @@ class LiveValueSuite extends FunSuite:
       yield
         assertEquals(words, Nil)
         assertEquals(conversations.size, 1),
+    )
+
+  test("a stream done by name ends alone, before the rest of the answer"):
+    run(
+      for
+        gate <- Deferred[IO, Unit]
+        // The second stream is written only once the first is read to its end.
+        reply = Stream(
+          emits(
+            "root",
+            Json.obj(
+              "first"  -> handle("s"),
+              "second" -> handle("t"),
+            ),
+          ),
+          emits("s", 1.asJson, 2.asJson),
+          ends("$s"),
+        ) ++ Stream.exec(gate.get) ++ Stream(emits("t", 9.asJson), ends("t")) ++
+          toolStop
+        (llm, sent) <- streamer(reply)
+        read        <- llm
+          .query
+          .send[Two](Conversation.userSays("Count."))
+          .flatMap: answering =>
+            (
+              answering.value.first.compile.toList <* gate.complete(()),
+              answering.value.second.compile.toList,
+              answering.attempts.map(_.size),
+            ).tupled
+        conversations <- sent
+      yield
+        assertEquals(read, (List(1, 2), List(9), 1))
+        // With no stream left going, the answer is over, though none said so.
+        assertEquals(conversations.size, 1),
+    )
+
+  test("a stream that has ended takes no more, and is done however often"):
+    run(
+      for
+        (llm, sent) <- streamer(
+          // Before its handle is written, and the answer before it is given.
+          Stream(ends("w")) ++ toolStop,
+          Stream(ends("root")) ++ toolStop,
+          Stream(
+            emits("root", page("Hi", "w")),
+            emits("w", word("a")),
+            ends("w"),
+            ends("w"),
+            emits("w", word("b")),
+            done,
+          ) ++ toolStop,
+          Stream(called(MessagePart.ToolCall("done-x", "done", "[]"))) ++
+            toolStop,
+          stop,
+        )
+        read <- llm
+          .query
+          .send[Page](Conversation.userSays("Translate."))
+          .flatMap(answer =>
+            answer.value.words.compile.toList <* answer.attempts,
+          )
+        conversations <- sent
+      yield
+        assertEquals(read, List(Word("a")))
+        conversations.drop(1).map(told) match
+          case List(
+              List(unnamed),
+              List(early),
+              List("ok", "ok", "ok", "ok", over, skipped),
+              List(garbled),
+            ) =>
+            assert(
+              unnamed.contains("no stream named `w`"),
+              unnamed,
+            )
+            assert(
+              early.contains("has yet to emit to `root`"),
+              early,
+            )
+            assert(over.contains("`w` has ended"), over)
+            assert(
+              skipped.contains("emit again from that one"),
+              skipped,
+            )
+            assert(
+              garbled.contains("arguments could not be read"),
+              garbled,
+            )
+          case other => fail(s"Not told of each: $other"),
+    )
+
+  test("a stream done before its answer failed ends as it was given"):
+    run(
+      streamer(
+        Stream(
+          emits("root", page("Hi", "w")),
+          emits("w", word("a")),
+          ends("w"),
+        ) ++ Stream(ended(StopReason.MaxTokens)),
+      ).flatMap((llm, _) =>
+        llm
+          .query
+          .send[Page](Conversation.userSays("Translate."))
+          .flatMap(answering =>
+            (answering.attempts.attempt, answering.value.words.compile.toList)
+              .tupled,
+          )
+          .map((attempts, words) =>
+            assert(attempts.isLeft, attempts)
+            assertEquals(words, List(Word("a"))),
+          ),
+      ),
     )
 
   test("done before the answer is emitted is not taken, and the answer comes"):
@@ -1605,9 +1719,14 @@ class LiveValueSuite extends FunSuite:
     assertEquals(
       Schema[Stream[IO, Word]].json,
       Json.obj(
-        "type"   -> "string".asJson,
-        "stream" -> Schema[Word].json,
+        "type"        -> "string".asJson,
+        "description" -> "The handle of a stream of `Word`.".asJson,
       ),
+    )
+    // A type met again only through a stream is not within its own JSON.
+    assertEquals(
+      Schema[Limb].json.hcursor.downField("properties").keys.map(_.toList),
+      Some(List("name", "limbs")),
     )
     intercept[UnsupportedOperationException](
       Schema[Stream[IO, Word]].encoder(Stream.emit(Word("a"))),
@@ -1644,26 +1763,28 @@ class LiveValueSuite extends FunSuite:
             flat,
           )
           assert(
-            flat.contains(Schema[Word].json.noSpaces),
-            flat,
-          )
-          assert(
             flat.contains("Your answer is the stream `root`"),
             flat,
           )
-          assert(!flat.contains("handle"), flat)
           assert(
-            nested.contains(Schema[Page].json.noSpaces),
-            nested,
+            flat.contains("the schema titled `Word`"),
+            flat,
           )
+          assert(!flat.contains("handle"), flat)
           assert(
             nested.contains("as its one element"),
             nested,
           )
           assert(
-            nested.contains("write a handle in its place"),
+            nested.contains("the schema titled `Page`"),
             nested,
           )
+          assert(
+            nested.contains("Where an element holds a stream's handle"),
+            nested,
+          )
+          // The schema is in the tool alone.
+          List(flat, nested).foreach(text => assert(!text.contains("{"), text))
         case other => fail(s"Not asked twice: $other"),
     )
 

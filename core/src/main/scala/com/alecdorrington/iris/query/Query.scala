@@ -108,8 +108,8 @@ final case class QueryConfig(maxAttempts: Int = 3)
   *   The value read from the last response. A response asking for a tool is
   *   asked again, as one that cannot be read is, as a query runs none. Each
   *   `fs2.Stream` within it delivers its elements as the model gives them, each
-  *   time it is read, from the first, and ends when the value's last response
-  *   does.
+  *   time it is read, from the first, and ends when the model says it is done,
+  *   or else when the value's last response does.
   *
   * @param attempts
   *   Every response the query took, oldest first, once the last ends: the last

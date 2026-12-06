@@ -401,7 +401,8 @@ query.send[Page](s"Translate: $text").flatMap { answer =>
 }
 ```
 
-Such a value is given through two tools of Iris's own, which the model must be able to call. Each call of
+Such a value is given through two tools of Iris's own, which the model must be able to call, and is told
+its schema as theirs. Each call of
 `emit` names a stream and gives its next elements, each whole JSON, read as any JSON is: first `root`, whose
 one element is the value, or whose elements are the value's own where it is itself a stream, as
 `Stream[IO, Word]`. Where an element holds a stream, the model writes a handle in its place, a string of
@@ -409,15 +410,16 @@ one element is the value, or whose elements are the value's own where it is itse
 to that name, as `emit("words", [{"text":"a","translation":"b"}])`; the names never reach you. A stream
 takes elements only once the element holding its handle has been emitted, so a value is given outermost
 first. Each call reaches its stream as soon as the model has written it whole, so the model decides how
-finely an answer streams: an element a call, or several. In the response giving the last element, the model
-calls `done`, and that response ends every stream of the value, with no request after it; a model that does
-not stops in a response of its own, a request later. So a value may take several requests, each of them
-among its `attempts`, and every stream of it ends when its last response does: a stream within a stream
-goes on until then, so read such streams together rather than each to its end in turn.
+finely an answer streams: an element a call, or several. A stream ends as soon as the model calls `done`
+with its name, so a stream within another may be read to its end before the next is. In the response
+giving the last element of all, the model calls `done` naming no stream, and that response ends every
+stream still going, with no request after it, as does one that leaves none going; a model that does
+neither stops in a response of its own, a request later. So a value may take several requests, each of
+them among its `attempts`, and a stream the model never says is done ends when the last response does.
 
 An emission that cannot be taken is answered with why, and the model emits it again, with any after it in
 its response, which are not read, so that elements keep their order: an element that cannot be read, a
-stream no handle has named yet, a name two handles share, or a second value for `root`. One refused
+stream no handle has named yet, or one that has ended, or a name two handles share. One refused
 `maxAttempts` times in a row fails the value, as does a model that gives no answer through `emit` in as many
 responses; one that says nothing at all fails at once. A response cut off at the token limit, or stopped
 by the provider, fails too, after the elements it gave. What fails once the value is given fails its
@@ -635,16 +637,17 @@ that was written (see [Streaming](#streaming)):
 - The model gives such a value through two tools of Iris's own, `emit` and `done`, with or without tools of
   yours, so it must be able to call tools, and the value may take several requests. Tools for you to run,
   in a `PromptRequest`'s `tools`, are refused beside it, as are tools named `emit` or `done`.
-- A stream may lie anywhere in a value, within a list or a map too, where those were read whole. Every
-  stream of a value ends when its last response does, where each ended as its array closed: read a
-  stream within a stream alongside the one holding it.
+- A stream may lie anywhere in a value, within a list or a map too, where those were read whole. A stream
+  ends when the model says it is done, or else when the value's last response does, where each ended as
+  its array closed.
 - Elements reach a stream as each call of `emit` arrives, and an agent's too, where those came as each
   response ended. An element that cannot be read is told to the model and emitted again, in a query as in
   an agent.
 - A value that is itself a stream is given before anything is sent, so `send` no longer fails where its
   request does: its stream, and its `attempts`, do.
-- A stream's schema is a string, its handle, with its elements' schema under `stream`, where it was an
-  array's, and `Schema[A].decoder` no longer reads a stream from an array: only a query gives one.
+- A stream's schema is a string, its handle, where it was an array's, and `Schema[A].decoder` no longer
+  reads a stream from an array: only a query gives one. The model is told the schema of such a value as
+  the `emit` tool's `elements`, not in the words closing your message.
 
 ### Upgrading from 0.5
 
