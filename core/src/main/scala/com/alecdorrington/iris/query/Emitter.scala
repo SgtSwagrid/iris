@@ -643,25 +643,30 @@ private[iris] object Emitter:
     .filter(_ => schema.streamed)
     .getOrElse(schema)
 
-  /** What the model is told of the form its answer must take. */
+  /**
+    * What the model is told of the form its answer must take. The schema is not
+    * among it, as the tool's `elements` hold it, each kind of element under its
+    * title.
+    */
   def prompt(schema: Schema[?]): String =
     val element = rooted(schema)
     s"Give your answer only through the `$name` tool, writing no other text. " +
       (if schema.streamed then
          s"Your answer is the stream `$root`: emit its elements to it, in " +
-           "order, each JSON"
+           "order, each"
        else
          s"First emit your answer to the stream `$root`, as its one " +
-           "element, JSON") +
-      s" conforming to this JSON Schema:\n${ element.json.noSpaces }\n" +
+           "element,") +
+      s" conforming to the schema titled `${ element.name.short }` among " +
+      "the tool's `elements`. " +
       Option
         .when(element.gradual)(
-          "Wherever the schema has a `stream`, write a handle in its place: " +
-            s"a string of `${ Schema.handle }` and a name of your choosing, " +
-            "which no other stream of your answer has, as " +
+          "Where an element holds a stream's handle, write a string of " +
+            s"`${ Schema.handle }` and a name of your choosing, which no " +
+            "other stream of your answer has, as " +
             s"\"${ Schema.handle }words\". Then emit that stream's elements " +
-            "to that name, in order, each conforming to the schema its " +
-            "`stream` gives. A stream takes elements only once the element " +
+            "to that name, in order, each conforming to the schema titled " +
+            "as the handle says. A stream takes elements only once the element " +
             "holding its handle has been emitted. As soon as a stream has " +
             s"its last element, call `$done` with its name, so that it ends " +
             "before the rest of your answer does. ",
@@ -700,15 +705,13 @@ private[iris] object Emitter:
 
   /**
     * The tools: this, taking a stream's name and its next elements, each an
-    * element of one of the answer's streams, then [[done]], taking the name of
-    * a stream that has ended, or nothing once every stream has. The elements'
-    * schema is as a provider's tool takes one, with no keyword of Iris's own, a
-    * stream within an element being its handle, a string.
+    * element of one of the answer's streams, under a title the model is told it
+    * by, then [[done]], taking the name of a stream that has ended, or nothing
+    * once every stream has. The model is told the schema here alone.
     */
   def tools(schema: Schema[?]): List[Tool] =
-    val json = plain(
-      Schema.any((rooted(schema) :: schema.elements).distinctBy(_.name.full)),
-    )
+    val json =
+      Schema.any((rooted(schema) :: schema.elements).distinctBy(_.name.full))
     List(
       Tool(
         name,
@@ -725,7 +728,9 @@ private[iris] object Emitter:
                 ),
               ),
               "elements" -> Json.obj(
-                "type"  -> Json.fromString("array"),
+                "type"        -> Json.fromString("array"),
+                "description" ->
+                  Json.fromString("The stream's next elements, in order."),
                 "items" -> json.mapObject(_.remove("$defs")),
               ),
             ),
@@ -758,15 +763,6 @@ private[iris] object Emitter:
           ),
         ),
       ),
-    )
-
-  /** A schema with each stream in it left as its handle, a string alone. */
-  private def plain(schema: Json): Json = schema
-    .mapArray(_.map(plain))
-    .mapObject(members =>
-      (if members("type").contains(Json.fromString("string")) then
-         members.remove("stream")
-       else members).mapValues(plain),
     )
 
   /**

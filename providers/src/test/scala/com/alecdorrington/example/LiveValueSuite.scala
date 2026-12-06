@@ -1135,24 +1135,19 @@ class LiveValueSuite extends FunSuite:
           .downField("elements")
           .downField("items")
           .focus
+        def titled[A : Schema as A](title: String): Json =
+          A.json.deepMerge(Json.obj("title" -> title.asJson))
         assertEquals(
           items(tools.head(1)),
-          Some(Schema[Word].json),
+          Some(titled[Word]("Word")),
         )
-        // Any of its streams' elements, a stream within one its handle alone.
+        // Any of its streams' elements, each under its title.
         assertEquals(
           items(tools(1).head),
           Some(Json.obj(
             "anyOf" -> Json.arr(
-              Schema[Verse]
-                .json
-                .hcursor
-                .downField("properties")
-                .downField("lines")
-                .withFocus(_.mapObject(_.remove("stream")))
-                .top
-                .get,
-              Schema[String].json,
+              titled[Verse]("Verse"),
+              titled[String]("String"),
             ),
           )),
         ),
@@ -1724,9 +1719,14 @@ class LiveValueSuite extends FunSuite:
     assertEquals(
       Schema[Stream[IO, Word]].json,
       Json.obj(
-        "type"   -> "string".asJson,
-        "stream" -> Schema[Word].json,
+        "type"        -> "string".asJson,
+        "description" -> "The handle of a stream of `Word`.".asJson,
       ),
+    )
+    // A type met again only through a stream is not within its own JSON.
+    assertEquals(
+      Schema[Limb].json.hcursor.downField("properties").keys.map(_.toList),
+      Some(List("name", "limbs")),
     )
     intercept[UnsupportedOperationException](
       Schema[Stream[IO, Word]].encoder(Stream.emit(Word("a"))),
@@ -1763,26 +1763,28 @@ class LiveValueSuite extends FunSuite:
             flat,
           )
           assert(
-            flat.contains(Schema[Word].json.noSpaces),
-            flat,
-          )
-          assert(
             flat.contains("Your answer is the stream `root`"),
             flat,
           )
-          assert(!flat.contains("handle"), flat)
           assert(
-            nested.contains(Schema[Page].json.noSpaces),
-            nested,
+            flat.contains("the schema titled `Word`"),
+            flat,
           )
+          assert(!flat.contains("handle"), flat)
           assert(
             nested.contains("as its one element"),
             nested,
           )
           assert(
-            nested.contains("write a handle in its place"),
+            nested.contains("the schema titled `Page`"),
             nested,
           )
+          assert(
+            nested.contains("Where an element holds a stream's handle"),
+            nested,
+          )
+          // The schema is in the tool alone.
+          List(flat, nested).foreach(text => assert(!text.contains("{"), text))
         case other => fail(s"Not asked twice: $other"),
     )
 

@@ -46,10 +46,11 @@ import scala.util.NotGiven
   * types alone, which is one of their values. A tuple is an array of its
   * elements, and an fs2 `Stream` a handle, a string of `$` and a name the model
   * chooses, as `"$words"`: [[QueryService.send]] delivers its values as the
-  * model gives them under that name, apart from the value holding it, and it
-  * cannot be said as JSON. A recursive type refers to itself through
-  * definitions in the schema, each type told apart by its full name and type
-  * arguments, so that `Tree[Int]` and `Tree[String]` are each defined.
+  * model gives them under that name, apart from the value holding it, so its
+  * schema is the handle's alone, and it cannot be said as JSON. A recursive
+  * type refers to itself through definitions in the schema, each type told
+  * apart by its full name and type arguments, so that `Tree[Int]` and
+  * `Tree[String]` are each defined.
   *
   * The schema describes a derived type, each of its cases and each of its
   * fields as its Scaladoc does: a type or case by its description, and a field
@@ -348,10 +349,11 @@ object Schema extends DerivedSchemas:
           ),
       ),
     TypeName("fs2.Stream", "Stream").applied(List(A.name)),
-    describe =>
+    _ =>
       Json.obj(
-        "type"   -> "string".asJson,
-        "stream" -> describe(A),
+        "type"        -> "string".asJson,
+        "description" ->
+          s"The handle of a stream of `${ A.name.short }`.".asJson,
       ),
     List(A),
     streamed = true,
@@ -497,15 +499,23 @@ object Schema extends DerivedSchemas:
 
   /**
     * The JSON Schema of a value of any of several types, or of the one where
-    * there is one, each type that recurs among them defined once.
+    * there is one, each titled by its type's short name, by which it can be
+    * told from the others, and each type that recurs among them defined once.
     */
-  private[iris] def any(schemas: List[Schema[?]]): Json = schemas match
-    case List(only) => only.json
-    case several    => anyOf[Any](
-        TypeName.standard("Any"),
-        several,
-        several.as(_ => false),
-      ).json
+  private[iris] def any(schemas: List[Schema[?]]): Json = new Schema[Unit](
+    Encoder.encodeUnit,
+    _ => Decoder.decodeUnit,
+    TypeName.standard("Any"),
+    describe =>
+      schemas.map(schema =>
+        describe(schema).deepMerge(Json.obj(
+          "title" -> schema.name.short.asJson,
+        )),
+      ) match
+        case List(only) => only
+        case several    => Json.obj("anyOf" -> several.asJson),
+    schemas,
+  ).json
 
   /**
     * The schema of any other union: an object holding one of its alternatives
@@ -1002,12 +1012,16 @@ object Schema extends DerivedSchemas:
       schema.parts.filter(_ => schema.streamed) ++
         schema.parts.flatMap(elements(_, within ++ definition(schema)))
 
-  /** The types, by full name, met again within themselves. */
+  /**
+    * The types, by full name, met again within themselves, but not through a
+    * stream, whose elements lie outside the JSON holding its handle.
+    */
   private def recurring
     (schema: Schema[?], within: Set[String])
     : Map[String, Schema[?]] = definition(schema).filter(within) match
-    case Some(full) => Map(full -> schema)
-    case None       => schema
+    case Some(full)              => Map(full -> schema)
+    case None if schema.streamed => Map.empty
+    case None                    => schema
         .parts
         .map(recurring(_, within ++ definition(schema)))
         .foldLeft(Map.empty)(_ ++ _)

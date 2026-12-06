@@ -401,7 +401,8 @@ query.send[Page](s"Translate: $text").flatMap { answer =>
 }
 ```
 
-Such a value is given through two tools of Iris's own, which the model must be able to call. Each call of
+Such a value is given through two tools of Iris's own, which the model must be able to call, and is told
+its schema as theirs. Each call of
 `emit` names a stream and gives its next elements, each whole JSON, read as any JSON is: first `root`, whose
 one element is the value, or whose elements are the value's own where it is itself a stream, as
 `Stream[IO, Word]`. Where an element holds a stream, the model writes a handle in its place, a string of
@@ -644,8 +645,9 @@ that was written (see [Streaming](#streaming)):
   an agent.
 - A value that is itself a stream is given before anything is sent, so `send` no longer fails where its
   request does: its stream, and its `attempts`, do.
-- A stream's schema is a string, its handle, with its elements' schema under `stream`, where it was an
-  array's, and `Schema[A].decoder` no longer reads a stream from an array: only a query gives one.
+- A stream's schema is a string, its handle, where it was an array's, and `Schema[A].decoder` no longer
+  reads a stream from an array: only a query gives one. The model is told the schema of such a value as
+  the `emit` tool's `elements`, not in the words closing your message.
 
 ### Upgrading from 0.5
 

@@ -149,12 +149,16 @@ what every module shares.
   emitted. An answer that is no stream is `root`'s one element, after which `root` has ended, so a second is
   refused as any emission to an ended stream is. The streams' elements and ends are one `SignallingRef`
   of an immutable `Emitted` (`Emissions`; never a `Channel`, which serves one reader), so a stream reads alike
-  however often. The model is told `root`'s element schema in the schema prompt's place (`Emitter.prompt`), a
-  stream in it being `{"type":"string","stream":<its elements' schema>}`, and of handles only where it has any.
-  `emit`'s `elements` are typed too, as any of the answer's streams' elements (`Schema.any`, `$defs` hoisted),
-  with `stream` taken out (`Emitter.plain`): Gemini is taken to refuse an array with untyped items, and a keyword
-  it does not know, though neither was measured, so the schema is sent twice. Unverified against a live model:
-  the new prompt and tool were tested only against scripted replies (no API key where it was written), so
-  measure before relying on it, Gemini's `anyOf` items above all. A value that is itself a stream is given before
+  however often. The model is told the schema once, as `emit`'s `elements` (the user asked that it not be sent twice,
+  2026-12-06): any of the answer's streams' elements (`Schema.any`, `$defs` hoisted), each under a `title`, its
+  type's short name, and a stream within one a string described as the handle of a stream of that title, so
+  that only standard keywords say which schema a stream's elements keep to. The prompt (`Emitter.prompt`) holds
+  no schema, only `root`'s title and how to emit, and of handles only where the answer has any. The tool keeps
+  the schema, not the prompt, as Gemini refuses an array with no `items`, or an `items` with no type (its
+  documented errors, found by search, unmeasured), so `elements` could not be left untyped for it. A type met
+  again only through a stream is not within its own JSON, so is not defined in `$defs` for that
+  (`Schema.recurring`). Two element types sharing a short name share a title, which is left as it is.
+  Unverified against a live model: the prompt and tools were tested only against scripted replies (no API key
+  where they were written), so measure before relying on them, Gemini's `anyOf` items above all. A value that is itself a stream is given before
   any request, so its request's failure reaches its stream, not `send`. The encoder of a stream still throws (a
   stream cannot be said without being run), and `F` must be the client's (the cast is unchecked).
