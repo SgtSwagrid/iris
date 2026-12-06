@@ -190,7 +190,7 @@ name, as `{"Circle":{"radius":1.5}}`, as an `Either` holds its value under `Left
 `Int | String`, holds its value under the name of its alternative, as `{"Int":1}`. A value is written as the
 alternative its class tells, so `List[Int] | List[String]` has none. A literal type is its value, and a union
 of literal types alone, as `"low" | "high"`, one of them. A tuple is an array of its elements, and an
-fs2 `Stream` an array of its values, which a query delivers as they are written (see
+fs2 `Stream` a handle, a name under which a query delivers its values as the model gives them (see
 [Streaming](#streaming)). A recursive type, such as a tree, refers to itself by name, each type told
 apart by its full name and type arguments. Any other type converts to and from one that has a schema, and
 may refuse what it is given, as the model is then told. Say what it keeps to with `described`, so that the
@@ -384,12 +384,11 @@ is cancelled, dropped before its end (as by `take`), or times out closes its con
 made by `model.prompt[IO]()`, so the provider stops writing, and charging for, the rest. Over a backend of
 your own, it closes as that backend does: sttp's own leave the connection open while the response is written.
 
-A value is streamed too, wherever its type says so: any [fs2 `Stream`](https://fs2.io) within it, other than
-within a list or map, which are read whole. A query then gives the value as soon as everything in it but its
-streams is read, and each stream delivers each of its elements as soon as the model has written it whole,
-which suits showing a long answer a piece at a time. Only streams are ever partial: every other value is read
-whole before it is given. A type holding no stream is asked with one whole request, and answered once its
-response ends.
+A value is streamed too, wherever its type says so: any [fs2 `Stream`](https://fs2.io) within it, wherever
+it lies, within a list, a map or another stream too. A query then gives the value as soon as everything in it
+but its streams is given, and each stream delivers its elements as the model gives them, which suits showing
+a long answer a piece at a time. Only streams are ever partial: every other value is read whole before it is
+given. A type holding no stream is asked with one whole request, and answered once its response ends.
 
 ```scala
 import fs2.Stream
@@ -398,40 +397,42 @@ case class Word(text: String, translation: String)
 case class Page(title: String, words: Stream[IO, Word])
 
 query.send[Page](s"Translate: $text").flatMap { answer =>
-  answer.value.traverse_(page => page.words.evalMap(show).compile.drain) *>
-    answer.usage
+  answer.value.words.evalMap(show).compile.drain *> answer.usage
 }
 ```
 
-The model is told the same JSON Schema either way, a stream being an array, so its response is plain JSON;
-only its reading differs. The response goes on being read in a fiber of its own once the value is given, to
-its end, even where nothing reads its streams, so its tokens are spent and its connection held to its end,
-unless `answer.cancel` stops it, closing its connection as a dropped stream does: its streams not yet ended,
-and its `attempts`, then fail with an `IllegalStateException`. A failure of the response reaches only its
-streams and `attempts`, unseen where neither is read. A stream may be read as often as you like, each time
-from its first element, keeping every element as long as it is held, and streams may be nested, as a stream
-of pages each with a stream of words. A query needs `Async`, to read in a fiber.
+Such a value is given through two tools of Iris's own, which the model must be able to call. Each call of
+`emit` names a stream and gives its next elements, each whole JSON, read as any JSON is: first `root`, whose
+one element is the value, or whose elements are the value's own where it is itself a stream, as
+`Stream[IO, Word]`. Where an element holds a stream, the model writes a handle in its place, a string of
+`$` and a name of its choosing, as `{"title":"Hi","words":"$words"}`, and then emits that stream's elements
+to that name, as `emit("words", [{"text":"a","translation":"b"}])`; the names never reach you. A stream
+takes elements only once the element holding its handle has been emitted, so a value is given outermost
+first. Each call reaches its stream as soon as the model has written it whole, so the model decides how
+finely an answer streams: an element a call, or several. In the response giving the last element, the model
+calls `done`, and that response ends every stream of the value, with no request after it; a model that does
+not stops in a response of its own, a request later. So a value may take several requests, each of them
+among its `attempts`, and every stream of it ends when its last response does: a stream within a stream
+goes on until then, so read such streams together rather than each to its end in turn.
 
-The model writes a value's fields in order, so a value holding a stream is given as soon as a stream in it
-has begun, each field it has begun is read or begun as a stream, each it has passed over may be left out (an
-optional field is taken to be once a later one begins), and each it has yet to begin is a required stream,
-given to begin when it does. So `Lesson(title: String, words: Stream[IO, Word], examples: Stream[IO,
-String])` is given as `words` begins, and both stream as they are written. Any other field after a stream,
-an optional one included, holds back the value it is in until the response has written it, and with it any
-stream before it, which is then whole: put streams last. A field written after its value was given, as one
-written out of order, or a stream that never begins, fails the response. A value is given early only while
-one of its streams is seen open, so how the response's parts happen to arrive may decide whether it is: one
-whose stream opens and closes within a part is read whole, and asked for again if it cannot be read.
+An emission that cannot be taken is answered with why, and the model emits it again, with any after it in
+its response, which are not read, so that elements keep their order: an element that cannot be read, a
+stream no handle has named yet, a name two handles share, or a second value for `root`. One refused
+`maxAttempts` times in a row fails the value, as does a model that gives no answer through `emit` in as many
+responses; one that says nothing at all fails at once. A response cut off at the token limit, or stopped
+by the provider, fails too, after the elements it gave. What fails once the value is given fails its
+streams, after the elements they delivered already, and its `attempts`, with `QueryError.Unreadable`, or
+as the request failed, as on a timeout. A value that is itself a stream is given before anything is sent,
+so every failure of its requests reaches it there.
 
-A streamed response's JSON is read from its start, or from within a code fence it opens with, and reading
-ends with it; what follows, which a response read whole would be refused for, is not read. Until the value
-is given, a response that cannot be read is answered and asked again, as for any type; one that does not
-begin with its JSON, or a code fence holding it, is read only once whole. Once the value is given it is
-never asked for again: what fails afterwards fails each of its streams not yet ended, after the elements
-they delivered already, and `attempts`. A response that cannot be read to its end, as one cut off at the
-token limit, stopped by the provider, asking for a tool, or with an element that cannot be read, fails with
-`QueryError.Unreadable`, as a whole response would, and a request failing partway, as on a timeout, fails
-as it would anywhere.
+The responses go on being read in a fiber of their own once the value is given, to the last, even where
+nothing reads its streams, so their tokens are spent, unless `answer.cancel` stops them, closing the
+connection as a dropped stream does: the value's streams, and its `attempts`, then fail with an
+`IllegalStateException`. A stream may be read as often as you like, each time from its first element,
+keeping every element as long as it is held. A query needs `Async`, to read in a fiber. Tools for you to
+run, in a `PromptRequest`'s `tools`, cannot be offered beside a value holding a stream, which, given
+already, could not end at their calls, nor can tools named `emit` or `done`; a call of any other tool is
+told that there is none.
 
 ### Tools
 
@@ -444,8 +445,8 @@ error, the model not told, so turn any failure the model should hear of into out
 is a query of its own, going on from the conversation the last one ended with, so it has its own
 `maxAttempts` attempts. An agent runs tools for as long as the model asks for them, unless its own
 `maxIterations` (in `AgentConfig`, or an `AgentRequest` for one request) caps the rounds: in the last, a call
-is answered as an unreadable reply is and asked again, so the value still comes, and a stream given through
-`emit` fails. Each round is a request, so bound what an agent may spend with a [budget](#budgets) either way.
+is answered as an unreadable reply is and asked again, so the value still comes, and a value holding a
+stream, given through `emit`, fails. Each round is a request, so bound what an agent may spend with a [budget](#budgets) either way.
 A call of a tool the agent was not given is asked again too. To run tools yourself, offer them in
 `PromptRequest.tools` and read the prompt layer's `PromptResponse.toolCalls`.
 
@@ -464,21 +465,11 @@ An `AgentResponse` gives its `value`, its `iterations`, the query of each round,
 prompt they took, oldest first. A query's own `conversation` is the conversation as the model saw it last,
 its instructions included, which a query of the same type goes on from without being told them again.
 
-Where the value is itself a stream, as `Stream[IO, Word]`, and tools are given, the model gives its elements
-through a tool of its own, `emit`, one call each, and may call the others between them: each element reaches
-the stream once the response holding its call ends, in order, and the stream goes on after each tool has run. In the
-response giving its last element, the model calls a second tool of Iris's, `done`, and that response ends the
-stream with no request after it; a model that does not stops in a response of its own, a request later.
-`done` is not taken in a response that also asks for another tool, or gives an element that cannot be read,
-and the stream goes on. An element that cannot be read is answered with why, and the model emits it again,
-and those after it, up to the query's `maxAttempts` times for each element. A model writing its elements as
-a JSON array instead has them read from its response once it ends, and is asked again where they cannot be.
-A response cut off at the token limit, or stopped, ends the stream with `QueryError.Unreadable` after the
-elements it gave, as a failing `run` ends it with its error. Taking only some of the elements does not stop
-the model writing the rest, nor the tools it asks for running: `answer.cancel` does. Tools for you to run,
-in a `PromptRequest`'s `tools`, cannot be offered beside such a stream, whose value, given already, could not
-end at their calls, nor tools named `emit` or `done`. Nested streams are streamed this way only without
-tools.
+A value holding a stream is given through `emit`, as a query gives it (see [Streaming](#streaming)), and
+the model may call your tools between its elements: each tool is run once the response asking for it ends,
+and the streams go on in the next. `done` is not taken in a response that also asks for another tool, and
+the value goes on. A failing `run` ends its streams with its error. Taking only some of a stream's elements
+does not stop the model writing the rest, nor the tools it asks for running: `answer.cancel` does.
 
 Each round sends the whole conversation again, the rounds before it included, so each request after a round
 closes with a `MessagePart.CacheBreakpoint` of the agent's own: it reads every earlier round from the cache
@@ -635,6 +626,25 @@ events `stream` would (`response.events`), so that it reads alike whether stream
 ```scala
 val fake = PromptService.of[IO](request => IO.pure(PromptResponse("\"Hi\"")))
 ```
+
+### Upgrading from 0.8
+
+A value holding an fs2 `Stream` is given through tools in 0.9, where it was read from one response's JSON as
+that was written (see [Streaming](#streaming)):
+
+- The model gives such a value through two tools of Iris's own, `emit` and `done`, with or without tools of
+  yours, so it must be able to call tools, and the value may take several requests. Tools for you to run,
+  in a `PromptRequest`'s `tools`, are refused beside it, as are tools named `emit` or `done`.
+- A stream may lie anywhere in a value, within a list or a map too, where those were read whole. Every
+  stream of a value ends when its last response does, where each ended as its array closed: read a
+  stream within a stream alongside the one holding it.
+- Elements reach a stream as each call of `emit` arrives, and an agent's too, where those came as each
+  response ended. An element that cannot be read is told to the model and emitted again, in a query as in
+  an agent.
+- A value that is itself a stream is given before anything is sent, so `send` no longer fails where its
+  request does: its stream, and its `attempts`, do.
+- A stream's schema is a string, its handle, with its elements' schema under `stream`, where it was an
+  array's, and `Schema[A].decoder` no longer reads a stream from an array: only a query gives one.
 
 ### Upgrading from 0.5
 

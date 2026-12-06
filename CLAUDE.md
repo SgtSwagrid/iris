@@ -48,14 +48,15 @@ from the one below, with a request, a response, a configuration and errors of it
 - `agent` (`AgentService`, `AgentRequest`, `AgentResponse`, `AgentConfig`): a value with tools run, made by
   `prompt.agent(tools*)`, beside the query over prompt, not above it (the user's choice, 2026-11-05). A query
   (`PromptQueryService`) reads a type holding no stream once its response is whole (`ValueReader.whole`) and any
-  other as it arrives (`LiveReader`), its schema prompt added once per conversation (`ValueReader.opening`), and
+  other as the model emits it (`Emitter`), its schema prompt added once per conversation (`ValueReader.opening`), and
   gives the conversation as the model saw it last (`QueryResponse.conversation`). A query always ends with a value
   (`value: A`): a response calling a tool is answered as an unreadable one is and asked again, never ended at (the
-  user: "it should be a retry"). The reading is shared, `PromptQueryService.read`, ending as its
+  user: "it should be a retry"). The reading of a type holding no stream is shared, `PromptQueryService.read`, ending as its
   `ValueReader.Outcomes` say: a query's at a value alone, an agent's round also at calls its `Toolbox` runs. An
   agent (`PromptAgentService`) runs rounds over it (`PromptAgentService.rounds`): the tools run, the query sent again
-  going on from that conversation with their results, each round attempting afresh; a stream with tools comes
-  through `emit` (`Emitter`, in core's CLAUDE.md).
+  going on from that conversation with their results, each round attempting afresh. A type holding a stream comes
+  through `emit`, for a query and an agent alike (`Emitter.read`, in core's CLAUDE.md), which runs its own rounds, an
+  agent's tools among them.
 Every service has one abstract method: `send` for `query` and `agent`, and `stream` for `api` and `prompt`, whose
 responses hold no type to carry a stream, where `send` is `stream` gathered. Every prompt streams on the wire, as
 the user chose (2026-11-05): there is no whole request, nor any provider's decoder of a whole response, and
@@ -71,10 +72,12 @@ value of any type with a `Schema`, `String` included, as a uniform `QueryRespons
 but its streams is read, and its `attempts`, an `F[List[PromptResponse]]` of every response the query took
 (attempts, tool and `emit` rounds), once the last ends; the response is their summary, totalling them (`usage`,
 `cost`). A query of a type holding no stream reads its value once the response is whole (`Schema.gradual` false),
-every other as it arrives. A service over a backend that cannot stream reads a response's SSE body at once, so it
-still answers a type holding a stream, all at once. A response whose events end before the provider says it did
-fails as `ApiError.Malformed` (`ProviderPromptService.gathered`), as does a prompt Gemini blocked. A query needs `Async`, as it reads a streamed response in a fiber of its own
-(unscoped, by the user's choice: read to its end once the value is given, unless `QueryResponse.cancel`, which the
+every other as its `emit` calls arrive. Iris parses only whole JSON, with circe (the user's goal, 2026-12-06): a
+whole response's text, and a tool call's arguments, which every provider gives whole. A service over a backend
+that cannot stream reads a response's SSE body at once, so it still answers a type holding a stream, a response at
+a time. A response whose events end before the provider says it did
+fails as `ApiError.Malformed` (`ProviderPromptService.gathered`), as does a prompt Gemini blocked. A query needs `Async`, as it reads an emitted value's responses in a fiber of its own
+(unscoped, by the user's choice: read to the last once the value is given, unless `QueryResponse.cancel`, which the
 user asked for, cancels that fiber); tests in `SyncIO` ask through `Fixtures.askWhole`, which is `PromptAgentService.rounds` over `ValueReader.whole`
 over a prompt service's `send`. Each provider is one object implementing `Provider` (`Anthropic`, `OpenAi`,
 `Gemini`, sharing `JsonHttp`), whose `private[iris]` members tell `HttpApiService` and `ProviderPromptService` all they need to know of it: its paths,
@@ -130,34 +133,23 @@ is made, and a request with none fails with `ApiError.Misconfigured`.
   it their outputs and asks it to go on (`PromptAgentService.onwards`), each round's query with `maxAttempts` attempts of its
   own. The rounds are as many as the model asks for unless the agent's own `maxIterations` (`AgentConfig`, or
   `AgentRequest` for one) caps them, as the design gives every layer one: in the last round allowed, a call is asked
-  again, as a query asks again after any, so the value still comes (`PromptAgentService.rounds`), and a stream
-  through `emit` fails (`Emitter.called`). Uncapped is
+  again, as a query asks again after any, so the value still comes (`PromptAgentService.rounds`), and a value
+  given through `emit` fails (`Emitter.turned`). Uncapped is
   the default, as the user chose to bound a runaway loop by what it spends, through a metered prompt service, a
   count of rounds saying little of cost. A host running tools itself offers them in `PromptRequest.tools` and reads
   `PromptResponse.toolCalls` from the prompt layer, as a query or agent asks again after a call of a tool it does not
-  run. Where tools are run and the answer is itself a
-  stream (`Emitter.element`), its elements come through a tool of Iris's own, `emit`, one call each (wrapped under
-  `element`, any `$defs` hoisted), so the model can call tools between them: measured on Haiku 4.5, it batches
-  emits per reply and interleaves lookups as told. Emit is the agent's tools, as the design has it: each round is a
-  query for `List[E]` instructed by `Emitter.prompt` (`QueryRequest.instructions`), and its calls are read in order once
-  its response ends (`Emitter.turned`), each element fed then, so a stream's elements arrive a round at a time, not
-  as each call arrives (the user's design; no host streamed with tools). In the reply giving its last element the model calls a
-  second tool, `done` (the user chose a tool of its own over a flag on `emit`), and that reply ends the stream
-  with no request after it (`Turn.ends`), unless it also asks for another tool or has an element refused,
-  when `done` is told it was not taken (`Emitter.unfinished`) and the stream goes on. A reply calling `done`
-  with no element emitted has its text read as a whole query's is (`ValueReader.read`), so that elements written as
-  JSON instead are kept. Measured on Haiku 4.5 and 5.5 (2026-10-31, 16 runs), `done` came with the last emit
-  every time, never early, sparing the request each stream otherwise ends with to hear the model stop. `emit` takes one element per call, by the user's choice: a call reaches Iris only
-  whole, so a list would hold its elements back, and models already batch emits as parallel calls. An
-  unreadable element is told back, the reply's later emits refused unread (`Emitter.skipped`) so that elements
-  keep their order, and the model emits again from it, up to `attempts` times in a row per element. What
-  each call is told is kept aligned with the calls (`Turn.told`), never by id, which Gemini repeats. A
-  model writing JSON instead is read as its round's query reads any value, asked again where it cannot be;
-  once elements have come, a response asking for nothing ends the stream, read once (`maxAttempts` 1), its
-  failure to read caught where it stopped as the model meant. A response cut off or stopped still feeds the
-  elements of its whole calls before the stream fails, and a failure carries every round's responses. Tools for the host to run are refused beside `emit`
+  run. A value holding a stream comes through two tools of Iris's own, `emit` and `done`, with tools run or not
+  (the user's design, 2026-12-06, in core's CLAUDE.md), so the model can call an agent's tools between its
+  elements: measured on Haiku 4.5 with the earlier `emit`, one element a call, it batches emits per reply and
+  interleaves lookups as told. In the reply giving its last element the model calls
+  `done` (the user chose a tool of its own over a flag on `emit`), and that reply ends the value
+  with no request after it (`Turn.ends`), unless it also asks for another tool, has an emission refused, or has
+  yet to give `root` its element, when `done` is told it was not taken (`Emitter.unfinished`) and the value goes
+  on. Measured on Haiku 4.5 and 5.5 (2026-10-31, 16 runs), `done` came with the last emit
+  every time, never early, sparing the request each value otherwise ends with to hear the model stop. What
+  each call is told is kept aligned with the calls (`Turn.told`), never by id, which Gemini repeats. Tools for the host to run are refused beside `emit`
   (`Emitter.unclaimed`), as an answer already given could not end at their calls, as are tools named `emit` or
-  `done`. Gemini refuses a tool whose object schema has no properties, so `Gemini` declares one taking
+  `done`; a call of a tool nobody runs is told there is none (`Emitter.unknown`). Gemini refuses a tool whose object schema has no properties, so `Gemini` declares one taking
   nothing (`properties` empty, and `additionalProperties` absent or `false`), as `done`, with no `parameters`;
   a map's schema, or one with no `properties` at all, is sent as it is.
   Each request after a round (and any correction after one) closes with a breakpoint of Iris's own
