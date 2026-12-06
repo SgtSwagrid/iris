@@ -48,7 +48,6 @@ lazy val irisCore = module(projectMatrix.in(file("core")), "core").settings(
   Dependencies.circe,
   Dependencies.cats,
   Dependencies.fs2,
-  Dependencies.cadmus,
 )
 
 // The api layer, and what every provider shares over HTTP: requests go through

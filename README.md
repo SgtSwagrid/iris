@@ -194,8 +194,8 @@ fs2 `Stream` a handle, a name under which a query delivers its values as the mod
 [Streaming](#streaming)). A recursive type, such as a tree, refers to itself by name, each type told
 apart by its full name and type arguments. Any other type converts to and from one that has a schema, and
 may refuse what it is given, as the model is then told. Say what it keeps to with `described`, so that the
-model knows before it answers; the words stay beside whatever else describes the type, its Scaladoc or the
-`@param` of a field of it:
+model knows before it answers; the words stay beside whatever else describes the type, its `@prompt` or
+that of a field of it:
 
 ```scala
 case class Score(value: Int)
@@ -208,25 +208,28 @@ given Schema[Score] = Schema[Int]
 In JavaScript, numbers in a reply are read as doubles, so a `Long`, `BigInt` or `BigDecimal` beyond 2^53
 loses its precision there.
 
-The schema describes each type to the model as its Scaladoc does: a type, and each case of a sealed trait
-or enum, by its description, and each field by its class's `@param` tag, followed by the description of the
-field's type, so that the model reads both. Code examples are left out, and links written as their labels.
+The schema describes each type to the model in the words of its `@prompt`: a type, each case of a sealed
+trait or enum, and each field, whose words are followed by those of the field's type, so that the model reads
+both.
 
 ```scala
-/**
-  * A review of an essay, for its author.
-  *
-  * @param score
-  *   Out of ten, where five is passable.
-  */
-case class Review(summary: String, mood: Mood, score: Score) derives Schema
+@prompt("A review of an essay, for its author.")
+case class Review(
+  summary: String,
+  mood: Mood,
+  @prompt("Out of ten, where five is passable.") score: Score,
+) derives Schema
+
+@prompt("How the essay left its reader.")
+enum Mood:
+  @prompt("Glad to have read it.") case Pleased
+  case Indifferent, Annoyed
 ```
 
-A comment is read by [Cadmus](https://github.com/SgtSwagrid/cadmus) where its type is compiled alongside, as
-it always is for `derives Schema`, and not at all under `-Xdrop-docs`; a type derived where it is needed, or
-converted with `imap` or `emap`, is described by its own Scaladoc where it is compiled alongside, or anywhere
-if you compile with `-Xread-docs`. Scala keeps
-no comment written on a parameter itself, so describe a field with `@param`.
+Nothing else describes a type: a comment says nothing to the model, so one may be written, or changed,
+for its readers alone. The words are a constant, as a literal or a `final val` is, and are read wherever
+the type was compiled, in another module too. Several `@prompt`s on one type or field are paragraphs, in
+order, and a type converted to with `imap` or `emap` is described by its own.
 
 `String` is asked for as every type is: the model is told the schema `{"type":"string"}` and replies with a
 JSON string, which is read back as any other answer.
@@ -646,6 +649,17 @@ that was written (see [Streaming](#streaming)):
 - A stream's schema is a string, its handle, with its elements' schema under `stream`, where it was an
   array's, and `Schema[A].decoder` no longer reads a stream from an array: only a query gives one.
 
+A type is described to the model by `@prompt` in 0.9, where its Scaladoc was (see
+[Typed answers](#typed-answers)):
+
+- Write a type's, a case's or a converted type's description as `@prompt("…")` on it, and a field's on the
+  field, where its class's `@param` tag was. A comment is no longer read, so a type described only by one is
+  sent undescribed, with no error.
+- The words reach the model as they are written, where a comment's code examples were left out and its links
+  written as their labels.
+- A type is described wherever it was compiled, so `-Xread-docs` is no longer needed, nor does `-Xdrop-docs`
+  leave types undescribed, and Iris no longer depends on Cadmus.
+
 ### Upgrading from 0.5
 
 `ModelClient` is four layers in 0.6, each a service of its own (see [Usage](#-usage)): most of what a
@@ -877,5 +891,4 @@ Issues and pull requests are very welcome; for anything large, please open an is
 - [Eunomia](https://github.com/SgtSwagrid/eunomia), a sibling, for filtering, ordering and paging lists.
 - [Dike](https://github.com/SgtSwagrid/dike), a sibling, for ranking by pairwise comparison, with a model as the judge.
 - [qr4s](https://github.com/SgtSwagrid/qr4s), a sibling, for generating QR codes, on the JVM and in the browser.
-- [Cadmus](https://github.com/SgtSwagrid/cadmus), a sibling, for reading Scaladoc comments at compile time.
 - This library was made using [Scala Library Template](https://github.com/SgtSwagrid/scala-library-template).

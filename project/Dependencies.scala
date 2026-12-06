@@ -10,7 +10,6 @@ object Dependencies:
     val cats       = "2.13.0"
     val catsEffect = "3.7.1"
     val munit      = "1.3.6"
-    val cadmus     = "0.1.1"
     val fs2        = "3.14.0"
 
   lazy val sttpClient = libraryDependencies ++= Seq(
@@ -31,9 +30,6 @@ object Dependencies:
     "org.typelevel" %% "cats-effect"         % V.catsEffect,
     "org.typelevel" %% "cats-effect-testkit" % V.catsEffect % Test,
   )
-
-  lazy val cadmus = libraryDependencies +=
-    "com.alecdorrington" %% "cadmus" % V.cadmus
 
   lazy val munit = libraryDependencies ++=
     Seq("org.scalameta" %% "munit" % V.munit % Test)

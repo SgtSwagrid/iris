@@ -95,20 +95,27 @@ what every module shares.
   literal's its value), as reading untagged JSON as the first alternative that reads it took a `Cat` for a
   `Dog`; only a union of literals alone is untagged, its values being distinct. Its alternatives must have
   distinct erased classes, as a value is written as the first whose runtime test it passes. Circe's `Json`
-  has no schema, by the user's choice that the model is never told nothing. Constraints (minimum, pattern) stay in Scaladoc and `described` (the user
-  chose this over annotations or Iron for now). A type is told apart
+  has no schema, by the user's choice that the model is never told nothing. Constraints (minimum, pattern)
+  stay in `@prompt`'s words and `described` (the user chose this over annotations of their own or Iron for
+  now). A type is told apart
   by its `TypeName`, its full name with its type arguments applied, never by identity (a generic recursive
   type's given is a `def`, so it would never meet itself) nor by simple name (two `User`s, or `Tree[Int]` beside
   `Tree[String]`, would share a definition). A generic type is derived once for every argument, so the `TypeName`
   macro names its arguments at runtime from their own `Schema` instances. Definitions are shown by short
   name, in full only where two short names clash, in parentheses (`Tree(Int)`), which a `$ref` may hold. Cases of a sealed trait are
   externally tagged (`{"Circle":{...}}`), or just their names where none has fields. Descriptions come from
-  Scaladoc through [Cadmus](https://github.com/SgtSwagrid/cadmus) (`Scaladoc.of`, rendered `plain`), whose
-  comments the compiler keeps by default for sources compiled in the same run, as a `derives` clause's type always
-  is (a type derived where it is needed elsewhere needs `-Xread-docs`, and under `-Xdrop-docs` there are none, which Cadmus gives as `None` from 0.1.1);
-  a comment on a parameter is never kept, so fields are described by the class's `@param` tags, which `record`
-  aligns with the `Mirror`'s labels. A field's words always come before its type's own description, never in
-  place of it (the user wants the model to read both), joined as paragraphs, then any `described` words. `imap`/`emap` are inline so as to read the target type's. Test derivation from
+  `@prompt` alone (`query/prompt.scala`), never a comment: the user's choice (2026-12-06), so that no comment
+  defines behaviour, where Scaladoc was read through Cadmus, which core no longer depends on. `Prompts.of`, a
+  macro of Iris's own, reads a type's annotations, kept in TASTy, so a type is described wherever it was
+  compiled, with no `-Xread-docs`: a class's or opaque type's from its symbol, a case of no fields from its
+  value or object (never its class, which is its enum's), and a field's from the primary constructor's
+  parameter, which `record` aligns with the `Mirror`'s labels. The words must be a constant (`Expr.value`; Scala
+  3.9 does not hold a `ConstantAnnotation` to that itself), a compile error naming what they describe
+  otherwise, and several on one symbol are paragraphs in the order written, the reverse of the compiler's list
+  (tested across modules by `ElsewhereSuite`). A field's words always come before its type's own description,
+  never in place of it (the user wants the model to read both), joined as paragraphs, then any `described`
+  words. The annotation is lower case, as the user wrote it, and lies in `query`, as the root package holds the
+  package `prompt`. `imap`/`emap` are inline so as to read the target type's. Test derivation from
   outside the package (`SchemaSuite` is in `com.alecdorrington.example`), as inline code reaches private
   helpers only through accessors.
 - A value holding an `fs2.Stream` (`Schema.gradual`) is given through tools, never read from JSON still being
