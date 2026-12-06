@@ -632,9 +632,9 @@ private[iris] object Emitter:
   /** What a response giving no answer is told, and fails as. */
   val unanswered: String = s"It gave no answer through the `$name` tool."
 
-  /** Why an answer whose emissions are refused time after time fails. */
+  /** Why an answer whose calls are refused time after time fails. */
   def hopeless(times: Int): String =
-    s"It emitted an element that could not be read $times times in a row."
+    s"Its calls of `$name` and `$done` could not be taken $times times in a row."
 
   /**
     * The schema of each element of `root`: of the answer's own elements where
