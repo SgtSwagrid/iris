@@ -126,13 +126,21 @@ what every module shares.
   which is stripped). So a stream may lie anywhere, within a list, a map or another stream, and recursive
   types need nothing more. Emission is breadth first (the user's rule): a name takes elements only once an
   element holding its handle was taken (`Progress.named`, name to elements' schema), and one emitted to earlier
-  is refused (`Emitter.unnamed`), as is a handle naming a stream as another does, or `root` (`Emitter.renamed`),
-  and a second element for a `root` that is no stream. A schema's decoder is built from what opens a handle's
-  stream (`Schema.Streams`, `reading(streams)`, its parts' likewise), and only a stream's calls it; the public
-  `decoder` opens none (`Schema.unopened`), so reads no stream. Circe's decoders give a value alone, so the
-  names an element's handles give are gathered in a `mutable.Map` local to `Emitter.read`, the one place state
-  is mutated, kept to that method: weighed against a second, pure traversal on every `Schema` combinator, which
-  could disagree with the decoder. An element is decoded when its call arrives, by the decoder a whole reply's
+  is refused (`Emitter.unnamed`), as is a handle naming a stream as another does, `root` among them
+  (`Emitter.renamed`). A schema's decoder is built from what gives a handle's stream, by its name
+  (`Schema.Streams`, `reading(streams)`, its parts' likewise), and only a stream's calls it; the public `decoder` is given none
+  (`Schema.unopened`), so reads no stream. Circe's decoders give a value alone, so the names an element's
+  handles give, each with its elements' schema, are found by a second, pure walk of its JSON
+  (`Schema.handles`), each schema saying where its parts' values lie in its own (`Schema.Part.values`): the
+  user asked for this in place of a `mutable.Map` filled by the decoder's callback (2026-12-06), if it cost no
+  speed. It costs none, as the walk runs only for an element whose schema holds a stream and enters only the
+  parts that do, so a stream's plain elements are never walked. Its price is that the walk and the decoder
+  must agree on where values lie: where a tagged union's JSON holds two cases, the walk finds the handles of
+  both and the decoder reads the first, which only registers a name whose stream nobody holds. A new `Schema`
+  combinator must give its parts' `values`, which `LiveValueSuite` checks for each kind (a handle the walk
+  missed would have its elements refused). Threading the names through every decoder's result instead (a
+  writer) was weighed and left, as it allocates on every node of every value read, streamed or not. An
+  element is decoded when its call arrives, by the decoder a whole reply's
   would be, and one that cannot be read is told back (`Emitter.refused`, with its index, those before it in the
   call taken), the reply's later emits refused unread (`Emitter.skipped`) so that elements keep their order,
   up to `maxAttempts` refusals in a row, a query's as an agent's. A response calling no tool before anything is

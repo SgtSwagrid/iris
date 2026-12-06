@@ -10,7 +10,6 @@ import fs2.Stream
 import fs2.concurrent.SignallingRef
 import io.circe.{Decoder, Json}
 import io.circe.parser.parse
-import scala.collection.mutable
 
 /**
   * What an answer's streams have been given: each one's elements so far, by its
@@ -162,7 +161,7 @@ private[iris] final class Emitter[F[_] : Async, A]
     if schema.streamed then
       ValueReader
         .decoded(
-          schema.reading((name, _) => Right(emissions.live(name))),
+          schema.reading(name => Right(emissions.live(name))),
           Json.fromString(Schema.handle + Emitter.root),
         )
         .leftMap(IllegalStateException(_))
@@ -321,8 +320,7 @@ private[iris] final class Emitter[F[_] : Async, A]
   /**
     * An element read from its JSON, each stream in it one of this answer's,
     * under the name its handle gives, which no other stream may have, with each
-    * of those names and its elements' schema. The names are gathered as the
-    * decoder meets them, as a circe decoder gives a value alone.
+    * of those names and its elements' schema.
     */
   private def read
     (
@@ -330,14 +328,19 @@ private[iris] final class Emitter[F[_] : Async, A]
       json: Json,
       taken: Set[String],
     )
-    : Either[String, (Any, Map[String, Schema[?]])] =
-    val named = mutable.Map.empty[String, Schema[?]]
-    def opened(name: String, of: Schema[?]): Either[String, Any] =
-      if taken(name) || named.contains(name) then Left(Emitter.renamed(name))
-      else
-        named += name -> of
-        Right(emissions.live(name))
-    ValueReader.decoded(element.reading(opened), json).map(_ -> named.toMap)
+    : Either[String, (Any, Map[String, Schema[?]])] = ValueReader
+    .decoded(
+      element.reading(name => Right(emissions.live(name))),
+      json,
+    )
+    .flatMap(value =>
+      val named = element.handles(json)
+      val names = named.map(_._1)
+      names
+        .find(name => taken(name) || names.count(_ == name) > 1)
+        .map(Emitter.renamed)
+        .toLeft(value -> named.toMap),
+    )
 
   /**
     * The progress once a stream takes an element naming more: an answer that is
@@ -614,7 +617,7 @@ private[iris] object Emitter:
   /** What the model is told of a handle naming a stream as another does. */
   def renamed(stream: String): String =
     s"The name `$stream` is another stream's already: give every stream a " +
-      "handle of its own"
+      "handle of its own."
 
   /** What the model is told of a call of `emit` whose arguments are wrong. */
   val garbled: String =

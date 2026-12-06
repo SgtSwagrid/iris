@@ -71,7 +71,7 @@ import scala.util.NotGiven
   *
   * @param read
   *   The decoder reading a value from JSON, which reports every failure at once
-  *   where accumulating, given what opens the streams its handles name.
+  *   where accumulating, given what gives the streams its handles name.
   */
 @implicitNotFound(
   "${A} has no Schema, so cannot be asked for or said as JSON. A case class, sealed trait or enum has one where each of its fields does, unless it has a circe Encoder of its own, and another type has one made by Schema.of or converted from one by imap or emap. Write `derives Schema` on a type to derive one anyway and be told which field has none; a type nested very deeply may need a higher -Xmax-inlines.",
@@ -81,7 +81,7 @@ final class Schema[A] private (
   read: Schema.Streams => Decoder[A],
   private[iris] val name: TypeName,
   private[iris] val outline: (Schema[?] => Json) => Json,
-  within: => List[Schema[?]] = Nil,
+  within: => List[Schema.Part] = Nil,
   private[iris] val optional: Boolean = false,
   private[iris] val definable: Boolean = false,
   private[iris] val fieldless: Boolean = false,
@@ -95,7 +95,7 @@ final class Schema[A] private (
     * recursive type can be made before the fields that refer back to it.
     * `outline` writes this schema's own JSON, given how to write each of them.
     */
-  private[iris] lazy val parts: List[Schema[?]] = within
+  private[iris] lazy val parts: List[Schema.Part] = within
 
   /**
     * The schemas of the elements of every stream a value may hold, its own
@@ -109,6 +109,20 @@ final class Schema[A] private (
   private[iris] def gradual: Boolean = elements.nonEmpty
 
   /**
+    * The streams the handles in a value's JSON name, each with its elements'
+    * schema, as the decoder reads them, looked for only where one may lie.
+    */
+  private[iris] def handles(json: Json): List[(String, Schema[?])] =
+    if !gradual then Nil
+    else if streamed then
+      json
+        .asString
+        .zip(parts.headOption)
+        .map((named, of) => named.stripPrefix(Schema.handle) -> of.schema)
+        .toList
+    else parts.flatMap(part => part.values(json).flatMap(part.schema.handles))
+
+  /**
     * The decoder reading a value from JSON, which reports every failure at once
     * where accumulating. It reads no stream, whose values lie outside the JSON
     * holding its handle: only [[QueryService.send]] gives one.
@@ -117,7 +131,7 @@ final class Schema[A] private (
 
   /**
     * The decoder reading a value from JSON, each stream in it being whichever
-    * `streams` opens for the name its handle gives.
+    * `streams` gives for the name its handle gives.
     */
   private[iris] def reading(streams: Schema.Streams): Decoder[A] = read(streams)
 
@@ -277,7 +291,7 @@ object Schema extends DerivedSchemas:
           Json.obj("type" -> "null".asJson),
         ),
       ),
-    List(A),
+    List(Part(A)),
     optional = true,
   )
 
@@ -342,7 +356,7 @@ object Schema extends DerivedSchemas:
           .toOption
           .filter(_.startsWith(handle))
           .toRight("Expected a stream's handle, as \"$name\"")
-          .flatMap(named => streams(named.stripPrefix(handle), A))
+          .flatMap(named => streams(named.stripPrefix(handle)))
           .bimap(
             why => DecodingFailure(Reason.CustomReason(why), cursor),
             _.asInstanceOf[Stream[F, A]],
@@ -355,7 +369,7 @@ object Schema extends DerivedSchemas:
         "description" ->
           s"The handle of a stream of `${ A.name.short }`.".asJson,
       ),
-    List(A),
+    List(Part(A, _ => Nil)),
     streamed = true,
   )
 
@@ -368,7 +382,7 @@ object Schema extends DerivedSchemas:
         "type"                 -> "object".asJson,
         "additionalProperties" -> describe(A),
       ),
-    List(A),
+    List(Part(A, _.asObject.toList.flatMap(_.values))),
   )
 
   /** Either of two values, held under `Left` or `Right`. */
@@ -494,7 +508,7 @@ object Schema extends DerivedSchemas:
       name,
       describe =>
         Json.obj("anyOf" -> alternatives.map(_._1).map(describe).asJson),
-      alternatives.map(_._1),
+      alternatives.map((schema, _) => Part(schema)),
     )
 
   /**
@@ -514,7 +528,7 @@ object Schema extends DerivedSchemas:
       ) match
         case List(only) => only
         case several    => Json.obj("anyOf" -> several.asJson),
-    schemas,
+    schemas.map(Part(_)),
   ).json
 
   /**
@@ -634,7 +648,7 @@ object Schema extends DerivedSchemas:
     read,
     name,
     arrayOf(item, unique),
-    List(item),
+    List(Part(item, _.asArray.toList.flatten)),
   )
 
   /** An array of items, each as the item's schema describes it. */
@@ -662,7 +676,7 @@ object Schema extends DerivedSchemas:
     streams => inner.reading(streams).map(to),
     applied(name, inner),
     describe => describe(inner),
-    List(inner),
+    List(Part(inner)),
   )
 
   private def tuple[T]
@@ -706,7 +720,14 @@ object Schema extends DerivedSchemas:
           "items"       -> false.asJson,
           "minItems"    -> schemas.size.asJson,
         ),
-      schemas,
+      schemas
+        .zipWithIndex
+        .map((schema, index) =>
+          Part(
+            schema,
+            _.asArray.flatMap(_.lift(index)).toList,
+          ),
+        ),
     )
 
   /**
@@ -758,7 +779,7 @@ object Schema extends DerivedSchemas:
           fields.map(field => field.label -> field.described(describe)),
           fields.filter(_.required).map(_.label),
         ),
-      fields.map(_.schema),
+      fields.map(field => Part(field.schema, member(field.label))),
       definable = true,
       fieldless = labels.isEmpty,
       description = doc.flatMap(_.description),
@@ -857,7 +878,8 @@ object Schema extends DerivedSchemas:
         ),
       name,
       describe => if bare then enumeration(cases) else tagging(cases, describe),
-      if bare then Nil else cases.map(_._2),
+      if bare then Nil
+      else cases.map((label, schema) => Part(schema, member(label))),
       definable = definable,
       description = description,
     )
@@ -945,16 +967,29 @@ object Schema extends DerivedSchemas:
     )
 
   /**
-    * What opens the stream a handle names, given the name and the schema of the
-    * stream's elements, or says why it cannot.
+    * A schema another is made of, and where its values lie in the JSON of one
+    * of the other's: that JSON itself unless said, as a wrapper's does, and
+    * nowhere for a stream's elements, which lie outside it. It says only where
+    * to look for a stream's handle, the decoder reading the values themselves.
     */
-  private[iris] type Streams = (String, Schema[?]) => Either[String, Any]
+  private[iris] final case class Part
+    (
+      schema: Schema[?],
+      values: Json => List[Json] = List(_),
+    )
+
+  /** The value an object holds under a name, if it holds one. */
+  private def member(label: String): Json => List[Json] =
+    _.asObject.flatMap(_(label)).toList
+
+  /** What gives the stream a handle names, by its name, or says why not. */
+  private[iris] type Streams = String => Either[String, Any]
 
   /** What marks a string as a stream's handle, before the stream's name. */
   private[iris] val handle: String = "$"
 
-  /** Opens no stream, as a value read from JSON alone holds none. */
-  private val unopened: Streams = (_, _) =>
+  /** Gives no stream, as a value read from JSON alone holds none. */
+  private val unopened: Streams = _ =>
     Left("A stream cannot be read from JSON alone, only where it is asked for")
 
   /** A decoder that, where accumulating, reports every failure at once. */
@@ -1009,8 +1044,9 @@ object Schema extends DerivedSchemas:
     : List[Schema[?]] =
     if definition(schema).exists(within) then Nil
     else
-      schema.parts.filter(_ => schema.streamed) ++
-        schema.parts.flatMap(elements(_, within ++ definition(schema)))
+      val parts = schema.parts.map(_.schema)
+      parts.filter(_ => schema.streamed) ++
+        parts.flatMap(elements(_, within ++ definition(schema)))
 
   /**
     * The types, by full name, met again within themselves, but not through a
@@ -1023,7 +1059,12 @@ object Schema extends DerivedSchemas:
     case None if schema.streamed => Map.empty
     case None                    => schema
         .parts
-        .map(recurring(_, within ++ definition(schema)))
+        .map(part =>
+          recurring(
+            part.schema,
+            within ++ definition(schema),
+          ),
+        )
         .foldLeft(Map.empty)(_ ++ _)
 
   /**
