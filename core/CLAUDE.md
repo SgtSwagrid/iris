@@ -111,33 +111,45 @@ what every module shares.
   place of it (the user wants the model to read both), joined as paragraphs, then any `described` words. `imap`/`emap` are inline so as to read the target type's. Test derivation from
   outside the package (`SchemaSuite` is in `com.alecdorrington.example`), as inline code reaches private
   helpers only through accessors.
-- A query of a type holding an `fs2.Stream` (`LiveReader`) gives its `QueryResponse` as soon as all of `A` but its streams is
-  read; each stream (not within a list or map, which are read whole)
-  is then fed as its elements close. The user chose live streams in the value over snapshots of a partial value,
-  knowing the costs: `Schema[Stream[F, A]]`'s encoder throws (a stream cannot be said without being run), nothing is
-  asked again once handed over (a later failure fails the unfinished streams and `responses`: `UnreadableResponse` for a reply,
-  a request's own error), and `F` must be the client's (the cast is unchecked). Tool calls stream as
-  `ProviderEvent.ToolCall`, each once whole (Anthropic's and OpenAI's argument fragments gathered by a `PartialToolCall`), so a streamed
-  ask takes tools as any does. The model is told a stream as an array, the same schema as a `List`. Each schema's `Arrival` says how it is read early (`Whole`, `Streamed`, or `Assembled` from
-  members, by key or index, `ready` once those begun have settled, giving the streams still to come); fields are
-  taken to be written in order (`Schema.awaited`), so an optional one absent before a begun one is left out, and
-  required streams after the last begun are handed over before they begin (`Frame.coming`), so that every trailing
-  stream of a value is live. A value is handed over before it is whole only while a member it is writing is open and
-  read already (`PartialParser.open`): until a stream begins, a reply that cannot be read can still be asked again, and
-  a union whose case is whole waits to be whole itself. So how a reply's parts arrive can decide whether a value is
-  given early (a stream opening and closing within one part is never seen open); tests that mean a stream to be
-  seen open feed it a character at a time. A given answer's reply is checked at its end as `verdict` checks one
-  (`LiveReader.fault`): tool calls, a stop, the token limit or unended JSON fail it as `UnreadableResponse`. Once a value is handed over (`Frame.taken`), a member it
-  knows arriving later, or a reserved stream never begun, fails the reply rather than be lost. `PartialParser` follows only brackets, strings,
-  escapes, commas and colons
-  (circe parses each value once whole, and the schema's own decoder reads it, so every value is decoded by the
-  same code as a whole reply), standing in for each open stream with a placeholder `Json` found by identity.
-  The placeholders go to the decoder explicitly: each `Schema` builds its decoder from them (`reading(holes)`,
-  its parts' likewise), and only a stream's looks at them; `decoder` is `reading(Nil)`. The parser holds no
-  mutable state (the user's choice, 2026-11-05): `feed` gives a new parser and the events it read, which
-  `LiveReader` threads through the reply by `evalMapAccumulate`. A type with no stream is not read early, but at
-  the end through `ValueReader.verdict`, as a whole query reads it. `LiveReader` drives it in a background fiber,
-  keeping every stream's elements and end in one `SignallingRef` of immutable `StreamBuffer`s (`StreamBuffers`;
-  never a `Channel`, which serves one reader), so a stream reads alike however often, as `Stream.emits` from a
-  whole reply does. That cell is the one shared state left, as a value already handed over fills from a reply
-  still arriving; JVM `Platform`'s `Flow.Subscriber` keeps the JDK's callbacks' own.
+- A value holding an `fs2.Stream` (`Schema.gradual`) is given through tools, never read from JSON still being
+  written: the user's design (2026-12-06), so that Iris parses only whole JSON, with circe, and `PartialParser`,
+  `LiveReader`, `Arrival` and the placeholders they threaded through every decoder are gone. `Emitter.read`
+  offers `emit`, taking a stream's name and a list of its next elements (the user's signature, where the
+  agent's earlier `emit` took one element a call), and `done`, and reads each call as it arrives
+  (`PromptEvent.Part.Call`, from `ProviderEvent.ToolCall`, each once whole, Anthropic's and OpenAI's argument
+  fragments gathered by a `PartialToolCall`, so elements reach their stream within a response, not at its end). Every
+  answer begins as the stream `root`, never a special case (the user's): its elements are the answer's own where
+  the answer is a stream (`Schema.streamed`, kept by `imap` and `emap`, so a wrapper of a stream is one), read by
+  decoding the handle `"$root"`, and otherwise `root` takes the answer alone, the value its first element
+  (`Emitter.answer`). A stream within an element is a handle the model writes in its place, `"$name"`, a name of
+  its choosing that never reaches the caller, and later calls emit to that name (given with or without the `$`,
+  which is stripped). So a stream may lie anywhere, within a list, a map or another stream, and recursive
+  types need nothing more. Emission is breadth first (the user's rule): a name takes elements only once an
+  element holding its handle was taken (`Progress.named`, name to elements' schema), and one emitted to earlier
+  is refused (`Emitter.unnamed`), as is a handle naming a stream as another does, or `root` (`Emitter.renamed`),
+  and a second element for a `root` that is no stream. A schema's decoder is built from what opens a handle's
+  stream (`Schema.Streams`, `reading(streams)`, its parts' likewise), and only a stream's calls it; the public
+  `decoder` opens none (`Schema.unopened`), so reads no stream. Circe's decoders give a value alone, so the
+  names an element's handles give are gathered in a `mutable.Map` local to `Emitter.read`, the one place state
+  is mutated, kept to that method: weighed against a second, pure traversal on every `Schema` combinator, which
+  could disagree with the decoder. An element is decoded when its call arrives, by the decoder a whole reply's
+  would be, and one that cannot be read is told back (`Emitter.refused`, with its index, those before it in the
+  call taken), the reply's later emits refused unread (`Emitter.skipped`) so that elements keep their order,
+  up to `maxAttempts` refusals in a row, a query's as an agent's. A response calling no tool before anything is
+  taken is asked again, told to use `emit` (`ValueReader.corrected`), its attempts within one round; once
+  elements have come, it ends the value, as the model stopping does. JSON written as text is no longer read for
+  such a type, nor is there an empty-array special case: an empty stream is `done` alone. A response cut off or
+  stopped still feeds the elements of its whole calls before the value fails, and a failure carries every
+  round's responses. Every stream of a value ends when the value does (`Emitted.end`, one end for all), there
+  being no way to say one alone has ended: adding one (`done` naming streams) was left for when a host needs
+  it, as nested streams read in turn only finish together. The streams' elements and end are one `SignallingRef`
+  of an immutable `Emitted` (`Emissions`; never a `Channel`, which serves one reader), so a stream reads alike
+  however often. The model is told `root`'s element schema in the schema prompt's place (`Emitter.prompt`), a
+  stream in it being `{"type":"string","stream":<its elements' schema>}`, and of handles only where it has any.
+  `emit`'s `elements` are typed too, as any of the answer's streams' elements (`Schema.any`, `$defs` hoisted),
+  with `stream` taken out (`Emitter.plain`): Gemini is taken to refuse an array with untyped items, and a keyword
+  it does not know, though neither was measured, so the schema is sent twice. Unverified against a live model:
+  the new prompt and tool were tested only against scripted replies (no API key where it was written), so
+  measure before relying on it, Gemini's `anyOf` items above all. A value that is itself a stream is given before
+  any request, so its request's failure reaches its stream, not `send`. The encoder of a stream still throws (a
+  stream cannot be said without being run), and `F` must be the client's (the cast is unchecked).

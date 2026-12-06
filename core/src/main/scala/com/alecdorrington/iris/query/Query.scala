@@ -5,7 +5,7 @@ import cats.{Functor, MonadThrow}
 import cats.effect.Async
 import cats.syntax.all.*
 import com.alecdorrington.iris.prompt.*
-import io.circe.Json
+import io.circe.{Decoder, Json}
 import io.circe.parser.parse
 import scala.Conversion.into
 import scala.compiletime.summonInline
@@ -28,7 +28,8 @@ import scala.util.matching.Regex
   *
   * @param instructions
   *   The words telling the model what form its response must take, closing the
-  *   user's last message, or `None` for those asking for JSON of the schema.
+  *   user's last message, or `None` for Iris's own: asking for JSON of the
+  *   schema, or for a type holding a stream, to give it through `emit`.
   */
 final case class QueryRequest[A]
   (
@@ -106,21 +107,23 @@ final case class QueryConfig(maxAttempts: Int = 3)
   * @param value
   *   The value read from the last response. A response asking for a tool is
   *   asked again, as one that cannot be read is, as a query runs none. Each
-  *   `fs2.Stream` within it delivers its elements as the model writes them,
-  *   each time it is read, from the first.
+  *   `fs2.Stream` within it delivers its elements as the model gives them, each
+  *   time it is read, from the first, and ends when the value's last response
+  *   does.
   *
   * @param attempts
   *   Every response the query took, oldest first, once the last ends: the last
-  *   is the one the value was read from. Where the last cannot be read to its
-  *   end after the value was given, it fails as the value's streams not yet
-  *   ended do: with [[QueryError.Unreadable]] where what the model wrote cannot
-  *   be read, and as the request fails where that fails partway.
+  *   is the one the value was read from, or for a value holding a stream, the
+  *   one that ended it. Where a response cannot be read after the value was
+  *   given, they fail as the value's streams do: with [[QueryError.Unreadable]]
+  *   where what the model wrote cannot be read, and as the request fails where
+  *   that fails partway.
   *
   * @param cancel
-  *   Stops reading the last response, where it is still being read once the
-  *   value was given, as it is for a type holding a stream: its streams not yet
-  *   ended, and its attempts, then fail with an `IllegalStateException`.
-  *   Otherwise it does nothing, as does a cancel once the response has ended.
+  *   Stops reading, where responses are still being read once the value was
+  *   given, as they are for a type holding a stream: its streams, and its
+  *   attempts, then fail with an `IllegalStateException`. Otherwise it does
+  *   nothing, as does a cancel once the last response has ended.
   *
   * @param conversation
   *   The conversation as the model saw it last, with its last response, its
@@ -205,8 +208,11 @@ enum QueryError(message: String) extends Exception(message):
   * read is followed by why, and the model asked again, until one can be or the
   * attempts run out, but not where asking again could not help: a response cut
   * off at the token limit, stopped for a reason of the provider's, such as a
-  * refusal, or saying nothing. A response asking for a tool is given with no
-  * value. A service is made from the prompt service it sends through, as
+  * refusal, or saying nothing. A response asking for a tool is asked again too.
+  * A value holding an `fs2.Stream` is given a piece at a time instead, through
+  * two tools of Iris's own, `emit` and `done`: the value as soon as all of it
+  * but its streams is given, and each stream's elements as the model emits
+  * them. A service is made from the prompt service it sends through, as
   * `prompt.query`.
   *
   * {{{
@@ -281,8 +287,8 @@ extension [F[_] : Async](prompt: PromptService[F])
   def query(config: QueryConfig): QueryService[F] = QueryService(prompt, config)
 
 /**
-  * A [[QueryService]]: a type holding a stream is read as its response arrives,
-  * by [[LiveReader]], and any other once it is whole.
+  * A [[QueryService]]: a type holding a stream is read as the model emits it,
+  * by [[Emitter]], and any other from a whole response.
   */
 private[iris] final class PromptQueryService[F[_] : Async]
   (
@@ -293,19 +299,33 @@ private[iris] final class PromptQueryService[F[_] : Async]
 
   override def send[A : Schema as A]
     (request: into[QueryRequest[A]])
-    : F[QueryResponse[F, A]] = PromptQueryService.read(
-    prompt,
-    A,
-    request,
-    config.maxAttempts,
-    ValueReader.Outcomes(identity, _ => None),
-  )
+    : F[QueryResponse[F, A]] =
+    if A.gradual then
+      Emitter
+        .read(
+          prompt,
+          A,
+          request,
+          Nil,
+          Emitter.unknown(_).pure[F],
+          config.maxAttempts,
+          None,
+        )
+        .map(_.response)
+    else
+      PromptQueryService.read(
+        prompt,
+        A,
+        request,
+        config.maxAttempts,
+        ValueReader.Outcomes(identity, _ => None),
+      )
 
 private[iris] object PromptQueryService:
 
   /**
-    * Reads a value through a prompt service, ending as `outcomes` says: a type
-    * holding a stream as its response arrives, and any other once it is whole.
+    * Reads a value holding no stream through a prompt service, from a whole
+    * response, ending as `outcomes` says.
     */
   def read[F[_] : Async, A, B]
     (
@@ -317,25 +337,20 @@ private[iris] object PromptQueryService:
     )
     : F[QueryResponse[F, B]] =
     val attempts = request.maxAttempts.getOrElse(maxAttempts)
-    val asked    = request
-      .prompt
-      .copy(conversation =
-        ValueReader.opening(
-          request.prompt.conversation,
-          request.instructions.getOrElse(ValueReader.schemaPrompt(schema)),
+    ValueReader.counted(attempts).liftTo[F] *> ValueReader.whole(
+      prompt.send(_),
+      schema,
+      attempts,
+      request
+        .prompt
+        .copy(conversation =
+          ValueReader.opening(
+            request.prompt.conversation,
+            request.instructions.getOrElse(ValueReader.schemaPrompt(schema)),
+          ),
         ),
-      )
-    ValueReader.counted(attempts).liftTo[F] *>
-      (if schema.gradual then
-         LiveReader.read(prompt, schema, attempts, asked, outcomes)
-       else
-         ValueReader.whole(
-           prompt.send(_),
-           schema,
-           attempts,
-           asked,
-           outcomes,
-         ))
+      outcomes,
+    )
 
 /**
   * The reading of a value from what the model writes, one way for every type:
@@ -497,7 +512,8 @@ private[iris] object ValueReader:
       schema: Schema[A],
       response: PromptResponse,
     )
-    : Either[String, A] = parsed(response.text).flatMap(decoded(schema, _))
+    : Either[String, A] =
+    parsed(response.text).flatMap(decoded(schema.decoder, _))
 
   /**
     * Why no reading of a response could be trusted, nor asking again help,
@@ -506,13 +522,16 @@ private[iris] object ValueReader:
     * or said nothing. A response ended by a stop sequence is read, and if it
     * cannot be, asked for again, told so, as only Anthropic reports one.
     */
-  def hopeless(response: PromptResponse): Option[String] =
-    response.stopReason match
-      case StopReason.MaxTokens =>
-        Some("It was cut off at the token limit before it was complete.")
-      case StopReason.Other(reason)        => Some(s"It stopped, as `$reason`.")
-      case _ if response.text.trim.isEmpty => Some("It said nothing.")
-      case _                               => None
+  def hopeless(response: PromptResponse): Option[String] = cut(response).orElse(
+    Option.when(response.text.trim.isEmpty)("It said nothing."),
+  )
+
+  /** Why a response is not all the model meant to write, where it is not. */
+  def cut(response: PromptResponse): Option[String] = response.stopReason match
+    case StopReason.MaxTokens =>
+      Some("It was cut off at the token limit before it was complete.")
+    case StopReason.Other(reason) => Some(s"It stopped, as `$reason`.")
+    case _                        => None
 
   /** Why a response could not be read, said to have ended at a stop sequence. */
   private def stopped(response: PromptResponse, why: String): String =
@@ -521,7 +540,7 @@ private[iris] object ValueReader:
     else why
 
   /** The conversation gone on with a response, and why it could not be read. */
-  private def corrected
+  def corrected
     (
       conversation: Conversation,
       response: PromptResponse,
@@ -552,18 +571,8 @@ private[iris] object ValueReader:
 
   private val fence: Regex = """(?s)```(?:[\w-]+\s)?\s*(.*?)\s*```""".r
 
-  /**
-    * Every failure to decode the JSON, as circe says it, where each of `holes`
-    * stands for a stream already open.
-    */
-  def decoded[A]
-    (
-      schema: Schema[A],
-      json: Json,
-      holes: Schema.Holes = Nil,
-    )
-    : Either[String, A] = schema
-    .reading(holes)
+  /** Every failure of a decoder to read the JSON, as circe says it. */
+  def decoded[A](decoder: Decoder[A], json: Json): Either[String, A] = decoder
     .decodeAccumulating(json.hcursor)
     .toEither
     .leftMap(_.map(_.getMessage).toList.mkString("\n"))

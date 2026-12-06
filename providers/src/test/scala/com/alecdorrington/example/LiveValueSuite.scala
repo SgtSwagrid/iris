@@ -12,6 +12,7 @@ import com.alecdorrington.iris.prompt.*
 import com.alecdorrington.iris.query.*
 import fs2.Stream
 import io.circe.Json
+import io.circe.syntax.*
 import munit.FunSuite
 import scala.concurrent.Future
 import scala.concurrent.duration.DurationInt
@@ -36,18 +37,20 @@ final case class Verse
     lines: Stream[IO, String],
   )
 
-final case class Gloss
-  (
-    title: String,
-    note: Option[String] = None,
-    words: Stream[IO, Word],
-  )
-
 final case class Two
   (
     first: Stream[IO, Int],
     second: Stream[IO, Int],
   )
+
+final case class Limb(name: String, limbs: Stream[IO, Limb])
+
+/** A stream under a name of its own, as a host may wrap one. */
+final case class Words(stream: Stream[IO, Word])
+
+object Words:
+
+  given Schema[Words] = Schema[Stream[IO, Word]].imap(Words(_))(_.stream)
 
 final case class Lookup(word: String)
 
@@ -166,15 +169,78 @@ class LiveValueSuite extends FunSuite:
     .timeout(10.seconds)
     .unsafeToFuture()
 
-  /** The answer asked of a client streaming one reply, its streams read. */
+  private def word(text: String): Json =
+    Json.obj("text" -> Json.fromString(text))
+
+  /** A stream's handle, as the model writes it in the stream's place. */
+  private def handle(name: String): Json = Json.fromString(s"$$$name")
+
+  private def page(title: String, words: String): Json = Json.obj(
+    "title" -> Json.fromString(title),
+    "words" -> handle(words),
+  )
+
+  /** A call giving a stream its next elements. */
+  private def emits(stream: String, elements: Json*): PromptEvent =
+    called(MessagePart.ToolCall(
+      s"emit-$stream-${ elements.map(_.noSpaces).mkString }",
+      "emit",
+      Json
+        .obj(
+          "stream"   -> Json.fromString(stream),
+          "elements" -> Json.arr(elements*),
+        )
+        .noSpaces,
+    ))
+
+  /** A call giving the answer's own stream a word. */
+  private def emit(text: String, id: String = ""): PromptEvent =
+    called(MessagePart.ToolCall(
+      if id.isEmpty then s"emit-$text" else id,
+      "emit",
+      Json
+        .obj(
+          "stream"   -> Json.fromString("root"),
+          "elements" -> Json.arr(word(text)),
+        )
+        .noSpaces,
+    ))
+
+  /** An emitted word that cannot be read, its text a number. */
+  private def garbled(id: String): PromptEvent = called(MessagePart.ToolCall(
+    id,
+    "emit",
+    Json
+      .obj(
+        "stream"   -> Json.fromString("root"),
+        "elements" -> Json.arr(Json.obj("text" -> Json.fromInt(5))),
+      )
+      .noSpaces,
+  ))
+
+  /** A call saying every element has been emitted. */
+  private val done: PromptEvent =
+    called(MessagePart.ToolCall("done-1", "done", "{}"))
+
+  private val stop     = Stream(ended(StopReason.Completed))
+  private val toolStop = Stream(ended(StopReason.ToolCall))
+
+  /** What the tools told the model before a conversation was sent. */
+  private def told(conversation: Conversation): List[String] = conversation
+    .messages
+    .last
+    .parts
+    .collect { case result: MessagePart.ToolResult => result.output }
+
+  /** The answer asked of a service giving each reply in turn, as it is read. */
   private def unfolded[A : Schema, B]
-    (reply: Stream[IO, PromptEvent])
+    (replies: Stream[IO, PromptEvent]*)
     (read: A => IO[B])
-    : IO[B] = streamer(reply).flatMap((llm, _) =>
+    : IO[B] = streamer(replies*).flatMap((llm, _) =>
     llm
       .query
       .send[A](Conversation.userSays("Translate."))
-      .flatMap(answering => read(answering.value)),
+      .flatMap(answer => read(answer.value)),
   )
 
   test("a stream's elements arrive while the reply is still being written"):
@@ -182,167 +248,122 @@ class LiveValueSuite extends FunSuite:
       for
         gate <- Deferred[IO, Unit]
         // The rest of the reply is written only once the first word is read.
-        reply = part(
-          """{"title":"Hi","words":[{"text":"a"},""",
-          8,
-        ) ++ Stream.exec(gate.get) ++
-          written("""{"text":"b","gloss":"be"}]}""", 8)
-        (llm, _) <- streamer(reply)
-        read     <- llm
+        reply = Stream(
+          emits("root", page("Hi", "w")),
+          emits("w", word("a")),
+        ) ++ Stream.exec(gate.get) ++ Stream(
+          emits(
+            "w",
+            Json.obj(
+              "text"  -> "b".asJson,
+              "gloss" -> "be".asJson,
+            ),
+          ),
+          done,
+        ) ++ toolStop
+        (llm, sent) <- streamer(reply)
+        read        <- llm
           .query
           .send[Page](Conversation.userSays("Translate."))
           .flatMap: answering =>
             answering
               .value
-              .some
-              .traverse(page =>
-                page
-                  .words
-                  .evalTap(_ => gate.complete(()))
-                  .compile
-                  .toList
-                  .map(page.title -> _),
-              )
+              .words
+              .evalTap(_ => gate.complete(()))
+              .compile
+              .toList
+              .map(answering.value.title -> _)
               .product(answering.attempts.map(_.size))
-      yield assertEquals(
-        read,
-        (Some("Hi" -> List(Word("a"), Word("b", Some("be")))), 1),
-      ),
+        conversations <- sent
+      yield
+        assertEquals(
+          read,
+          ("Hi" -> List(Word("a"), Word("b", Some("be"))), 1),
+        )
+        assertEquals(conversations.size, 1),
     )
 
-  test("every element is read whole, however the reply is cut into parts"):
-    val strings = """```json
-["a]\"b", "c,d{", "", "\\", "\u005d\u0022"]
-```"""
-    run(
-      List(1, 2, 5)
-        .traverse(size =>
-          (
-            unfolded[Stream[IO, String], List[String]](
-              written(strings, size),
-            )(_.compile.toList),
-            unfolded[Stream[IO, Long], List[Long]](
-              written("[1, 22,333 ,-4e2]", size),
-            )(_.compile.toList),
-            unfolded[
-              Stream[IO, Option[Boolean]],
-              List[Option[Boolean]],
-            ](written("[true,null ,false]", size))(_.compile.toList),
-          ).tupled,
-        )
-        .map(_.foreach(read =>
-          assertEquals(
-            read,
-            (
-              List("a]\"b", "c,d{", "", "\\", "]\""),
-              List(1L, 22L, 333L, -400L),
-              List(Some(true), None, Some(false)),
-            ),
-          ),
-        )),
-    )
-
-  /**
-    * The elements of the stream that `elements` finds in an answer, its reply
-    * written past `first` only once the first of them has been read.
-    */
-  private def early[A : Schema]
-    (first: String, rest: String)
-    (elements: A => Stream[IO, Any])
-    : IO[List[Any]] =
-    for
-      gate     <- Deferred[IO, Unit]
-      (llm, _) <-
-        streamer(part(first, 3) ++ Stream.exec(gate.get) ++ written(rest, 3))
-      read <- llm
-        .query
-        .send[A](Conversation.userSays("Translate."))
-        .flatMap(answer =>
-          elements(answer.value).evalTap(_ => gate.complete(())).compile.toList,
-        )
-    yield read
-
-  test("a stream arrives as it is written wherever it is"):
+  test("a stream is given wherever its handle is, each under its own name"):
+    def read[A : Schema]
+      (root: Json, emitted: PromptEvent*)
+      (elements: A => Stream[IO, Any])
+      : IO[List[Any]] = unfolded[A, List[Any]](
+      Stream(emits("root", root)) ++ Stream.emits(emitted) ++ Stream(done) ++
+        toolStop,
+    )(elements(_).compile.toList)
+    val one  = emits("s", 1.asJson)
+    val more = emits("s", 2.asJson, 3.asJson)
     run(
       List(
-        early[Gloss](
-          """{"title":"Hi","words":[{"text":"a"},""",
-          """{"text":"b"}]}""",
-        )(_.words) -> List(Word("a"), Word("b")),
-        early[Option[Stream[IO, Int]]]("[1,", "2]")(_.getOrElse(
+        read[Option[Stream[IO, Int]]](handle("s"), one, more)(_.getOrElse(
           Stream.empty,
-        )) -> List(1, 2),
-        early[Either[String, Stream[IO, Int]]]("""{"Right":[1,""", "2]}")(
-          _.getOrElse(Stream.empty),
-        ) -> List(1, 2),
-        early[Listing]("""{"Listed":{"items":[1,""", "2]}}") {
+        )) -> List(1, 2, 3),
+        read[Option[Stream[IO, Int]]](Json.Null)(_.getOrElse(Stream.emit(0))) ->
+          List(0),
+        read[Either[String, Stream[IO, Int]]](
+          Json.obj("Right" -> handle("s")),
+          one,
+        )(_.getOrElse(Stream.empty)) -> List(1),
+        read[Listing](
+          Json.obj("Listed" -> Json.obj("items" -> handle("s"))),
+          one,
+          more,
+        ) {
           case Listed(items) => items
           case Refused(_)    => Stream.empty
-        } -> List(1, 2),
-        early[(String, Stream[IO, Int])]("""["x",[1,""", "2]]")(_._2) ->
-          List(1, 2),
-        // A stream still to come is handed over before it begins.
-        early[Two](
-          """{"first":[1,""",
-          """2],"second":[3]}""",
-        )(two => two.first ++ two.second) -> List(1, 2, 3),
+        } -> List(1, 2, 3),
+        read[(String, Stream[IO, Int])](Json.arr("x".asJson, handle("s")), one)(
+          _._2,
+        ) -> List(1),
+        read[Two](
+          Json.obj(
+            "first"  -> handle("s"),
+            "second" -> handle("t"),
+          ),
+          emits("t", 9.asJson),
+          one,
+          emits("t", 8.asJson),
+        )(two => two.first ++ two.second) -> List(1, 9, 8),
+        // Within a list or a map too, as each handle is a value like any.
+        read[List[Stream[IO, Int]]](
+          Json.arr(handle("s"), handle("t")),
+          emits("t", 9.asJson),
+          one,
+        )(_.foldLeft[Stream[IO, Any]](Stream.empty)(_ ++ _)) -> List(1, 9),
+        read[Map[String, Stream[IO, Int]]](Json.obj("odd" -> handle("s")), one)(
+          _("odd"),
+        ) -> List(1),
       ).traverse_((read, expected) => read.map(assertEquals(_, expected))),
     )
 
-  test("a field written after its value was read fails the answer"):
-    run(
-      List(
-        """{"title":"Hi","words":[{"text":"a"}],"note":"N"}""" -> "note",
-        """{"title":"Hi","words":[{"text":"a"}],"words":[]}""" -> "words",
-        """{"first":[1]}"""                                    -> "second",
-      ).traverse_((reply, why) =>
-        // A character at a time, so that each stream is seen open.
-        streamer(written(reply))
-          .flatMap((llm, _) =>
-            if why == "second" then
-              llm
-                .query
-                .send[Two](Conversation.userSays("Count."))
-                .flatMap(_.attempts.attempt)
-            else
-              llm
-                .query
-                .send[Gloss](Conversation.userSays("Translate."))
-                .flatMap(_.attempts.attempt),
-          )
-          .map:
-            case Left(QueryError.Unreadable(detail, _)) =>
-              assert(detail.contains(s"`$why`"), detail)
-            case other => fail(s"Not unreadable: $other"),
-      ),
+  test("a stream within a stream is given under the handle its element holds"):
+    def verse(heading: String, lines: String): Json = Json.obj(
+      "heading" -> heading.asJson,
+      "lines"   -> handle(lines),
     )
-
-  test("a field written out of order is read once its value is whole"):
-    run(
-      unfolded[
-        Gloss,
-        (String, Option[String], List[Word]),
-      ](written(
-        """{"words":[{"text":"a"}],"note":"N","title":"Hi"}""",
-        4,
-      ))(gloss => gloss.words.compile.toList.map((gloss.title, gloss.note, _)))
-        .map(read => assertEquals(read, ("Hi", Some("N"), List(Word("a"))))),
-    )
-
-  test("a stream within a stream arrives as it is written"):
     run(
       unfolded[
         Stream[IO, Verse],
         List[(String, List[String])],
-      ](written(
-        """[{"heading":"One","lines":["a","b"]},{"heading":"Two","lines":[]},{"heading":"Three","lines":["c"]}]""",
-        3,
-      ))(
-        _.evalMap(section =>
-            section.lines.compile.toList.map(section.heading -> _),
-          )
-          .compile
-          .toList,
+      ](
+        Stream(
+          emits("root", verse("One", "one")),
+          emits("one", "a".asJson),
+          emits(
+            "root",
+            verse("Two", "two"),
+            verse("Three", "three"),
+          ),
+          emits("three", "c".asJson),
+          emits("one", "b".asJson),
+          done,
+        ) ++ toolStop,
+      )(
+        _.compile
+          .toList
+          .flatMap(_.traverse(verse =>
+            verse.lines.compile.toList.map(verse.heading -> _),
+          )),
       ).map(read =>
         assertEquals(
           read,
@@ -355,17 +376,50 @@ class LiveValueSuite extends FunSuite:
       ),
     )
 
+  test("a type holding streams of itself is given breadth first, by handle"):
+    def limb(name: String, limbs: String): Json = Json.obj(
+      "name"  -> name.asJson,
+      "limbs" -> handle(limbs),
+    )
+    def names(limb: Limb): IO[List[String]] = limb
+      .limbs
+      .compile
+      .toList
+      .flatMap(_.flatTraverse(names))
+      .map(limb.name :: _)
+    run(
+      unfolded[Limb, List[String]](
+        Stream(
+          emits("root", limb("trunk", "trunk")),
+          emits(
+            "trunk",
+            limb("left", "left"),
+            limb("right", "right"),
+          ),
+          emits("right", limb("twig", "twig")),
+          done,
+        ) ++ toolStop,
+      )(names).map(assertEquals(_, List("trunk", "left", "right", "twig"))),
+    )
+
   test("a field left out is read as left out, before a stream or after it"):
     run(
       List(
-        """{"title":"Hi","words":[{"text":"a"}]}""" -> ("Hi", None, 0),
-        """{"title":"Hi","note":"N","words":[{"text":"a"}],"count":3}""" ->
-          ("Hi", Some("N"), 3),
-      ).traverse_((reply, expected) =>
+        page("Hi", "w") -> ("Hi", None, 0),
+        page("Hi", "w").deepMerge(
+          Json.obj("note" -> "N".asJson, "count" -> 3.asJson),
+        ) -> ("Hi", Some("N"), 3),
+      ).traverse_((root, expected) =>
         unfolded[
           Card,
           ((String, Option[String], Int), List[Word]),
-        ](written(reply, 4))(card =>
+        ](
+          Stream(
+            emits("root", root),
+            emits("w", word("a")),
+            done,
+          ) ++ toolStop,
+        )(card =>
           card
             .words
             .compile
@@ -375,12 +429,34 @@ class LiveValueSuite extends FunSuite:
       ),
     )
 
-  test("a reply unreadable before its answer is handed over is asked again"):
+  test("a stream under a name of its own is given as the stream is"):
+    run(
+      unfolded[Words, List[Word]](
+        Stream(emit("a"), emit("b"), done) ++ toolStop,
+      )(_.stream.compile.toList).map(assertEquals(
+        _,
+        List(Word("a"), Word("b")),
+      )),
+    )
+
+  test("a stream is named in emit by its name, or by its handle"):
+    run(
+      unfolded[Page, List[Word]](
+        Stream(
+          emits("$root", page("Hi", "w")),
+          emits("$w", word("a")),
+          emits("w", word("b")),
+          done,
+        ) ++ toolStop,
+      )(_.words.compile.toList).map(assertEquals(_, List(Word("a"), Word("b")))),
+    )
+
+  test("a reply giving no answer through emit is asked again, then fails"):
     run(
       for
         (llm, sent) <- streamer(
-          written("""{"title":5,"words":[]}"""),
-          written("""{"title":"Hi","words":[{"text":"a"}]}"""),
+          written("""{"title":"Hi","words":[]}"""),
+          Stream(emits("root", page("Hi", "w")), done) ++ toolStop,
         )
         read <- llm
           .query
@@ -388,39 +464,160 @@ class LiveValueSuite extends FunSuite:
           .flatMap(answering =>
             answering
               .value
-              .some
-              .traverse(_.words.compile.toList)
+              .words
+              .compile
+              .toList
               .product(answering.attempts.map(_.size)),
           )
         conversations <- sent
+        (never, _)    <- streamer(List.fill(2)(written("Hi.", 3))*)
+        failed        <- never
+          .query
+          .send[Page](QueryRequest(
+            PromptRequest(Conversation.userSays("Translate.")),
+            Some(2),
+          ))
+          .attempt
       yield
-        assertEquals(read, (Some(List(Word("a"))), 2))
+        assertEquals(read, (Nil, 2))
         assert(
           conversations.last.messages.last.text.contains("could not be read"),
           conversations.last,
-        ),
+        )
+        failed match
+          case Left(QueryError.Unreadable(detail, responses)) =>
+            assert(detail.contains("no answer"), detail)
+            assertEquals(responses.size, 2)
+          case other => fail(s"Not unreadable: $other"),
     )
 
-  test("a reply that cannot be read to its end fails its stream and answer"):
+  test("an emission that cannot be taken is told why, and what follows it"):
+    val bad = Json.obj("text" -> 5.asJson)
+    run(
+      for
+        (llm, sent) <- streamer(
+          // Before its handle is written, then twice to the answer.
+          Stream(
+            emits("w", word("a")),
+            emits("root", page("Hi", "w")),
+          ) ++ toolStop,
+          Stream(
+            emits("root", page("Hi", "w")),
+            emits("root", page("Ho", "v")),
+          ) ++ toolStop,
+          // One element in three unreadable, and a call after it.
+          Stream(
+            emits("w", word("a"), bad, word("c")),
+            emits("w", word("d")),
+          ) ++ toolStop,
+          // Arguments that are none.
+          Stream(called(MessagePart.ToolCall("emit-x", "emit", "[]"))) ++
+            toolStop,
+          Stream(emits("w", word("b")), done) ++ toolStop,
+        )
+        read <- llm
+          .query
+          .send[Page](Conversation.userSays("Translate."))
+          .flatMap(answer =>
+            answer.value.words.compile.toList.map(answer.value.title -> _),
+          )
+        conversations <- sent
+      yield
+        assertEquals(read, "Hi" -> List(Word("a"), Word("b")))
+        conversations.drop(1).map(told) match
+          case List(
+              List(unnamed, skipped),
+              List(taken, twice),
+              List(refused, after),
+              List(garbled),
+            ) =>
+            assert(
+              unnamed.contains("No stream named `w`"),
+              unnamed,
+            )
+            assert(
+              skipped.contains("emit again from that one"),
+              skipped,
+            )
+            assertEquals(taken, "ok")
+            assert(
+              twice.contains("`root` takes one element"),
+              twice,
+            )
+            assert(
+              refused.contains("index 1 could not be read"),
+              refused,
+            )
+            assert(
+              after.contains("emit again from that one"),
+              after,
+            )
+            assert(
+              garbled.contains("arguments could not be read"),
+              garbled,
+            )
+          case other => fail(s"Not told of each: $other"),
+    )
+
+  test("a handle naming a stream as another does is refused"):
+    run(
+      for
+        (llm, sent) <- streamer(
+          Stream(emits(
+            "root",
+            Json.obj(
+              "first"  -> handle("n"),
+              "second" -> handle("n"),
+            ),
+          )) ++ toolStop,
+          Stream(emits(
+            "root",
+            Json.obj(
+              "first"  -> handle("root"),
+              "second" -> handle("m"),
+            ),
+          )) ++ toolStop,
+          Stream(
+            emits(
+              "root",
+              Json.obj(
+                "first"  -> handle("n"),
+                "second" -> handle("m"),
+              ),
+            ),
+            emits("m", 2.asJson),
+            done,
+          ) ++ toolStop,
+        )
+        read <- llm
+          .query
+          .send[Two](Conversation.userSays("Count."))
+          .flatMap(two => (two.value.first ++ two.value.second).compile.toList)
+        conversations <- sent
+      yield
+        assertEquals(read, List(2))
+        conversations
+          .drop(1)
+          .map(told)
+          .foreach:
+            case List(refused) => assert(
+                refused.contains("another stream's already"),
+                refused,
+              )
+            case other => fail(s"Not refused: $other"),
+    )
+
+  test("a reply that cannot go on fails its streams and attempts"):
+    val begun = Stream(
+      emits("root", page("Hi", "w")),
+      emits("w", word("a")),
+    )
     run(
       List(
-        written(
-          """{"title":"Hi","words":[{"text":"a"},{"te""",
-          4,
-          StopReason.MaxTokens,
-        ) -> "token limit",
-        written(
-          """{"title":"Hi","words":[{"text":"a"},{"text":5}]}""",
-          4,
-        ) -> "string",
-        written(
-          """{"title":"Hi","words":[{"text":"a"},]}""",
-          4,
-        ) -> "JSON",
-        written(
-          """{"title":"Hi","words":[{"text":"a"}""",
-          4,
-        ) -> "ended",
+        begun ++ Stream(ended(StopReason.MaxTokens))        -> "token limit",
+        begun ++ Stream(ended(StopReason.Other("refusal"))) -> "refusal",
+        // No end, as from a service of the host's own.
+        begun -> "before it said it was over",
       ).traverse_((reply, why) =>
         streamer(reply)
           .flatMap((llm, _) =>
@@ -463,9 +660,9 @@ class LiveValueSuite extends FunSuite:
     val timedOut = ApiError.TimedOut("Anthropic", 1.second)
     run(
       streamer(
-        part(
-          """{"title":"Hi","words":[{"text":"a"},""",
-          4,
+        Stream(
+          emits("root", page("Hi", "w")),
+          emits("w", word("a")),
         ) ++ Stream.raiseError[IO](timedOut),
       ).flatMap((llm, _) =>
         llm
@@ -487,44 +684,15 @@ class LiveValueSuite extends FunSuite:
       ),
     )
 
-  test("a stream within a stream that cannot be read fails both"):
-    run(
-      streamer(written(
-        """[{"heading":"One","lines":["a",5]}]""",
-        3,
-      )).flatMap((llm, _) =>
-          llm
-            .query
-            .send[Stream[IO, Verse]](Conversation.userSays("Translate."))
-            .flatMap(
-              _.value
-                .evalMap(_.lines.attempt.compile.toList)
-                .attempt
-                .compile
-                .toList,
-            ),
-        )
-        .map:
-          case List(
-              Right(
-                List(
-                  Right("a"),
-                  Left(_: QueryError.Unreadable),
-                ),
-              ),
-              Left(_: QueryError.Unreadable),
-            ) => ()
-          case other => fail(s"Not failed within and without: $other"),
-    )
-
   test("a stream reads alike however often, at once, later, or after its end"):
     run(
       for
         gate <- Deferred[IO, Unit]
-        reply = part(
-          """{"title":"Hi","words":[{"text":"a"},""",
-          8,
-        ) ++ Stream.exec(gate.get) ++ written("""{"text":"b"}]}""", 8)
+        reply = Stream(
+          emits("root", page("Hi", "w")),
+          emits("w", word("a")),
+        ) ++ Stream.exec(gate.get) ++ Stream(emits("w", word("b")), done) ++
+          toolStop
         (llm, _) <- streamer(reply)
         read     <- llm
           .query
@@ -536,82 +704,67 @@ class LiveValueSuite extends FunSuite:
                 words.evalTap(_ => gate.complete(())).compile.toList,
                 words.take(1).compile.toList,
               ).parTupled
-              ended <- answering.attempts.as(answering.value.some.map(_.title))
+              ended <- answering.attempts.as(answering.value.title)
               again <- words.compile.toList
             yield (both, ended, again)
       yield assertEquals(
         read,
         (
           (List(Word("a"), Word("b")), List(Word("a"))),
-          Some("Hi"),
+          "Hi",
           List(Word("a"), Word("b")),
         ),
       ),
     )
 
-  test(
-    "a tool asked for in a streamed reply is asked again, as a query runs none",
-  ):
-    val look = MessagePart.ToolCall(
-      "call_1",
-      "look",
-      Json.obj("word" -> Json.fromString("Hi")).noSpaces,
-    )
+  test("a query runs no tool, so a call of one is told there is none"):
+    val look = MessagePart.ToolCall("call_1", "look", "{}")
     run(
       for
         (llm, sent) <- streamer(
-          Stream(
-            wrote("Let me look."),
-            called(look),
-            ended(StopReason.ToolCall, Usage()),
-          ),
-          written("""{"title":"Hi","words":[]}"""),
+          Stream(called(look)) ++ toolStop,
+          Stream(emits("root", page("Hi", "w")), done) ++ toolStop,
         )
-        answer <- llm
-          .query
-          .send[Page](PromptRequest(
-            Conversation.userSays("Translate."),
-            tools = List(Tool("look", "Looks up.", Json.obj())),
-          ))
-        responses     <- answer.attempts
+        answer    <- llm.query.send[Page](Conversation.userSays("Translate."))
+        responses <- answer.attempts
         conversations <- sent
       yield
         assertEquals(
           (answer.value.title, responses.size),
           ("Hi", 2),
         )
-        assert(
-          conversations
-            .last
-            .messages
-            .last
-            .parts
-            .exists:
-              case MessagePart.Text(text) =>
-                text.contains("It asked for a tool")
-              case _ => false,
-          conversations.last,
+        assertEquals(
+          told(conversations.last),
+          List("No tool is named `look`."),
         ),
     )
 
   test("a reply is read to its end though nothing reads its streams"):
-    val page = """{"title":"Hi","words":[{"text":"a"},{"text":"b"}]}"""
     run(
-      streamer(written(page, 4))
-        .flatMap((llm, _) =>
+      streamer(
+        Stream(emits("root", page("Hi", "w"))) ++ toolStop,
+        Stream(emits("w", word("a"), word("b")), done) ++ toolStop,
+      ).flatMap((llm, _) =>
           llm
             .query
             .send[Page](Conversation.userSays("Translate."))
             .flatMap(answer =>
-              answer
-                .attempts
-                .product(answer.value.some.traverse(_.words.compile.toList)),
+              (
+                answer.attempts,
+                answer.conversation,
+                answer.value.words.compile.toList,
+              ).tupled,
             ),
         )
-        .map((responses, words) =>
+        .map((responses, conversation, words) =>
           assertEquals(
-            (responses.last.text, responses.size, words),
-            (page, 1, Some(List(Word("a"), Word("b")))),
+            (responses.size, words),
+            (2, List(Word("a"), Word("b"))),
+          )
+          // As the model saw it last, with the response that ended it.
+          assertEquals(
+            conversation.messages.map(_.parts.size),
+            List(2, 1, 1, 2),
           ),
         ),
     )
@@ -629,104 +782,58 @@ class LiveValueSuite extends FunSuite:
       PromptConfig(maxTokens = 512),
     )
 
+  /** Anthropic's events of a tool call, its arguments in one piece. */
+  private def calling(index: Int, tool: String, arguments: Json): String = List(
+    Json.obj(
+      "type"          -> "content_block_start".asJson,
+      "index"         -> index.asJson,
+      "content_block" -> Json.obj(
+        "type"  -> "tool_use".asJson,
+        "id"    -> s"call_$index".asJson,
+        "name"  -> tool.asJson,
+        "input" -> Json.obj(),
+      ),
+    ),
+    Json.obj(
+      "type"  -> "content_block_delta".asJson,
+      "index" -> index.asJson,
+      "delta" -> Json.obj(
+        "type"         -> "input_json_delta".asJson,
+        "partial_json" -> arguments.noSpaces.asJson,
+      ),
+    ),
+    Json.obj(
+      "type"  -> "content_block_stop".asJson,
+      "index" -> index.asJson,
+    ),
+  ).map(event => s"data: ${ event.noSpaces }\n\n").mkString
+
   test("a backend that cannot stream gives a streamed type's answer at once"):
     // Its events are read all at once, as the body is.
-    val whole = haiku("""data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"{\"title\":\"Hi\","}}
-        |
-        |data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"\"words\":[{\"text\":\"a\"},{\"text\":\"b\"}]}"}}
-        |
-        |data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}
-        |
-        |""".stripMargin)
+    val whole = haiku(
+      calling(
+        0,
+        "emit",
+        Json.obj(
+          "stream"   -> "root".asJson,
+          "elements" -> Json.arr(page("Hi", "w")),
+        ),
+      ) + calling(
+        1,
+        "emit",
+        Json.obj(
+          "stream"   -> "w".asJson,
+          "elements" -> Json.arr(word("a"), word("b")),
+        ),
+      ) + calling(2, "done", Json.obj()) +
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n",
+    )
     run(
       whole
         .query
         .send[Page](Conversation.userSays("Translate."))
-        .flatMap(_.value.some.traverse(_.words.compile.toList))
-        .map(words => assertEquals(words, Some(List(Word("a"), Word("b"))))),
-    )
-
-  test("a value is given early only while one of its streams is open"):
-    run(
-      for
-        // Misnamed, so no stream of it opens: read whole, and asked again.
-        (llm, _) <- streamer(
-          written("""{"First":[1],"Second":[2]}"""),
-          written("""{"first":[1],"second":[2]}"""),
-        )
-        read <- llm
-          .query
-          .send[Two](Conversation.userSays("Count."))
-          .flatMap(two =>
-            two
-              .value
-              .some
-              .traverse(two => (two.first ++ two.second).compile.toList)
-              .product(two.attempts.map(_.size)),
-          )
-        // A case whole before another begins waits, and reads as a whole reply.
-        (unions, _) <- streamer(
-          written("""{"Refused":{"why":"x"},"Listed":{"items":[1]}}"""),
-        )
-        listed <- unions
-          .query
-          .send[Listing](Conversation.userSays("List."))
-          .flatMap(
-            _.value
-              .some
-              .traverse {
-                case Listed(items) => items.compile.toList.map(Right(_))
-                case refused       => IO.pure(Left(refused))
-              },
-          )
-      yield
-        assertEquals(read, (Some(List(1, 2)), 2))
-        assertEquals(listed, Some(Right(List(1)))),
-    )
-
-  test("a given answer's reply is checked as a whole reply would be"):
-    val page = """{"title":"Hi","words":[{"text":"a"}]}"""
-    val look = MessagePart.ToolCall("call_1", "look", "{}")
-    run(
-      List(
-        // A character at a time, so that the stream is seen open.
-        (
-          part(page, 1) ++ Stream(
-            called(look),
-            ended(StopReason.ToolCall, Usage()),
-          ),
-          "once its answer was given",
-        ),
-        (
-          part(page.dropRight(1), 1) ++ Stream(
-            called(look),
-            ended(StopReason.ToolCall, Usage()),
-          ),
-          "partway through its answer",
-        ),
-        (written(page, 4, StopReason.MaxTokens), "token limit"),
-        (written(page, 4, StopReason.Other("refusal")), "refusal"),
-      ).traverse_((reply, why) =>
-        streamer(reply)
-          .flatMap((llm, _) =>
-            llm
-              .query
-              .send[Page](Conversation.userSays("Translate."))
-              .flatMap(answer =>
-                (
-                  answer.value.some.traverse(_.words.compile.toList),
-                  answer.attempts.attempt,
-                ).tupled,
-              ),
-          )
-          .map((words, reply) =>
-            assertEquals(words, Some(List(Word("a"))), why)
-            reply match
-              case Left(QueryError.Unreadable(detail, _)) =>
-                assert(detail.contains(why), detail)
-              case other => fail(s"Not unreadable ($why): $other"),
-          ),
-      ),
+        .flatMap(_.value.words.compile.toList)
+        .map(words => assertEquals(words, List(Word("a"), Word("b")))),
     )
 
   test("an ask cancelled before its answer is given stops reading"):
@@ -753,9 +860,9 @@ class LiveValueSuite extends FunSuite:
       for
         ended <- Deferred[IO, Boolean]
         reply =
-          (part(
-            """{"title":"Hi","words":[{"text":"a"},""",
-            4,
+          (Stream(
+            emits("root", page("Hi", "w")),
+            emits("w", word("a")),
           ) ++ Stream.never[IO]).onFinalizeCase(exit =>
             ended.complete(exit == Resource.ExitCase.Canceled).void,
           )
@@ -794,24 +901,6 @@ class LiveValueSuite extends FunSuite:
       asked.update(_ :+ lookup.word).as(s"${ lookup.word }, as looked up"),
     )
 
-  private def emit(text: String, id: String = ""): PromptEvent =
-    called(MessagePart.ToolCall(
-      if id.isEmpty then s"emit-$text" else id,
-      "emit",
-      Json.obj("element" -> Json.obj("text" -> Json.fromString(text))).noSpaces,
-    ))
-
-  /** An emitted element that cannot be read, its text a number. */
-  private def garbled(id: String): PromptEvent = called(MessagePart.ToolCall(
-    id,
-    "emit",
-    Json.obj("element" -> Json.obj("text" -> Json.fromInt(5))).noSpaces,
-  ))
-
-  /** A call saying every element has been emitted. */
-  private val done: PromptEvent =
-    called(MessagePart.ToolCall("done-1", "done", "{}"))
-
   private def look(word: String, id: String = ""): PromptEvent =
     called(MessagePart.ToolCall(
       if id.isEmpty then s"look-$word" else id,
@@ -819,14 +908,11 @@ class LiveValueSuite extends FunSuite:
       Json.obj("word" -> Json.fromString(word)).noSpaces,
     ))
 
-  /**
-    * A prompt service streaming a list as JSON, keeping the tools it was
-    * offered.
-    */
+  /** A prompt service ending each answer at once, keeping the tools offered. */
   private def offering(offered: Ref[IO, List[List[Tool]]]): PromptService[IO] =
     request =>
       Stream.exec(offered.update(_ :+ request.tools)) ++
-        written("[]").through(gathered)
+        (Stream(done) ++ toolStop).through(gathered)
 
   /** Asks for a stream of words given through emit, the dictionary run. */
   private def emitted
@@ -841,9 +927,6 @@ class LiveValueSuite extends FunSuite:
           Some(attempts),
         )),
     )
-
-  private val stop     = Stream(ended(StopReason.Completed))
-  private val toolStop = Stream(ended(StopReason.ToolCall))
 
   test("a stream given through emit runs the tools asked for between elements"):
     run(
@@ -876,14 +959,37 @@ class LiveValueSuite extends FunSuite:
         )
         assertEquals(looked, List("c"))
         assertEquals(
-          conversations(1)
-            .messages
-            .last
-            .parts
-            .collect { case result: MessagePart.ToolResult => result }
-            .map(_.output),
+          told(conversations(1)),
           List("ok", "ok", "c, as looked up"),
         ),
+    )
+
+  test("a value holding a stream runs the tools asked for before and within"):
+    run(
+      for
+        asked    <- Ref.of[IO, List[String]](Nil)
+        (llm, _) <- streamer(
+          Stream(look("Hi")) ++ toolStop,
+          Stream(
+            emits("root", page("Hi", "w")),
+            look("a"),
+          ) ++ toolStop,
+          Stream(emits("w", word("a")), done) ++ toolStop,
+        )
+        answer <- llm
+          .agent(dictionary(asked))
+          .send[Page](Conversation.userSays("Translate."))
+        words  <- answer.value.words.compile.toList
+        rounds <- answer.iterations
+        sizes  <- rounds.traverse(_.attempts.map(_.size))
+        looked <- asked.get
+      yield
+        assertEquals(
+          (answer.value.title, words),
+          ("Hi", List(Word("a"))),
+        )
+        assertEquals(looked, List("Hi", "a"))
+        assertEquals(sizes, List(1, 1, 1)),
     )
 
   test("an emitted element that cannot be read is told, and emitted again"):
@@ -891,11 +997,7 @@ class LiveValueSuite extends FunSuite:
       for
         asked       <- Ref.of[IO, List[String]](Nil)
         (llm, sent) <- streamer(
-          Stream(called(MessagePart.ToolCall(
-            "emit-1",
-            "emit",
-            Json.obj("element" -> Json.obj("text" -> Json.fromInt(5))).noSpaces,
-          ))) ++ toolStop,
+          Stream(garbled("emit-1")) ++ toolStop,
           Stream(emit("a")) ++ toolStop,
           stop,
         )
@@ -907,28 +1009,9 @@ class LiveValueSuite extends FunSuite:
       yield
         assertEquals(words, List(Word("a")))
         assert(
-          conversations(1)
-            .messages
-            .last
-            .parts
-            .collect { case result: MessagePart.ToolResult => result }
-            .head
-            .output
-            .contains("could not be read"),
+          told(conversations(1)).head.contains("could not be read"),
           conversations(1),
         ),
-    )
-
-  test("a model writing its stream as JSON, not through emit, is read whole"):
-    run(
-      for
-        asked    <- Ref.of[IO, List[String]](Nil)
-        (llm, _) <- streamer(written("""[{"text":"a"},{"text":"b"}]"""))
-        words    <- llm
-          .agent(dictionary(asked))
-          .send[Stream[IO, Word]](Conversation.userSays("Translate."))
-          .flatMap(_.value.compile.toList)
-      yield assertEquals(words, List(Word("a"), Word("b"))),
     )
 
   test("tools given are run for a type holding no stream before its answer"):
@@ -990,53 +1073,81 @@ class LiveValueSuite extends FunSuite:
   test(
     "a tool for the host to run is refused beside a stream given through emit",
   ):
+    val offered = PromptRequest(
+      Conversation.userSays("Translate."),
+      tools = List(Tool(
+        "weather",
+        "Says the weather.",
+        Json.obj(),
+      )),
+    )
     run(
       Ref
         .of[IO, List[String]](Nil)
         .flatMap(asked =>
           streamer().flatMap((llm, _) =>
-            llm
-              .agent(dictionary(asked))
-              .send[Stream[IO, Word]](PromptRequest(
-                Conversation.userSays("Translate."),
-                tools = List(Tool(
-                  "weather",
-                  "Says the weather.",
-                  Json.obj(),
-                )),
-              ))
-              .attempt,
+            List(
+              llm.agent(dictionary(asked)).send[Stream[IO, Word]](offered).void,
+              llm.query.send[Page](offered).void,
+            ).traverse(_.attempt),
           ),
         )
-        .map:
-          case Left(error: IllegalArgumentException) => assert(
-              error.getMessage.contains("host"),
-              error,
-            )
-          case other => fail(s"Not refused: $other"),
+        .map(
+          _.foreach:
+            case Left(error: IllegalArgumentException) => assert(
+                error.getMessage.contains("host"),
+                error,
+              )
+            case other => fail(s"Not refused: $other"),
+        ),
     )
 
-  test("emit is offered beside the tools run, taking an element of the stream"):
+  test("emit is offered beside the tools run, taking any stream's elements"):
     run(
       for
         offered <- Ref.of[IO, List[List[Tool]]](Nil)
         words   <- emitted(offering(offered)).flatMap(_.value.compile.toList)
-        tools   <- offered.get
+        _       <- offering(offered)
+          .query
+          .send[Stream[IO, Verse]]("Recite.")
+          .flatMap(_.attempts)
+        tools <- offered.get
       yield
         assertEquals(words, Nil)
         assertEquals(
-          tools.head.map(_.name),
-          List("look", "emit", "done"),
+          tools.map(_.map(_.name)),
+          List(
+            List("look", "emit", "done"),
+            List("emit", "done"),
+          ),
         )
+        def items(tool: Tool): Option[Json] = tool
+          .parameters
+          .hcursor
+          .downField("properties")
+          .downField("elements")
+          .downField("items")
+          .focus
         assertEquals(
-          tools
-            .head(1)
-            .parameters
-            .hcursor
-            .downField("properties")
-            .downField("element")
-            .focus,
+          items(tools.head(1)),
           Some(Schema[Word].json),
+        )
+        // Any of its streams' elements, a stream within one its handle alone.
+        assertEquals(
+          items(tools(1).head),
+          Some(Json.obj(
+            "anyOf" -> Json.arr(
+              Schema[Verse]
+                .json
+                .hcursor
+                .downField("properties")
+                .downField("lines")
+                .withFocus(_.mapObject(_.remove("stream")))
+                .top
+                .get,
+              Schema[String].json,
+            ),
+          )),
         ),
     )
 
@@ -1055,23 +1166,18 @@ class LiveValueSuite extends FunSuite:
           words,
           List(Word("a"), Word("b"), Word("c")),
         )
-        conversations(1)
-          .messages
-          .last
-          .parts
-          .collect { case result: MessagePart.ToolResult => result }
-          .map(_.output) match
-            case List(taken, refused, skipped) =>
-              assertEquals(taken, "ok")
-              assert(
-                refused.contains("could not be read"),
-                refused,
-              )
-              assert(
-                skipped.contains("emit again from that one"),
-                skipped,
-              )
-            case other => fail(s"Not told of each: $other"),
+        told(conversations(1)) match
+          case List(taken, refused, skipped) =>
+            assertEquals(taken, "ok")
+            assert(
+              refused.contains("could not be read"),
+              refused,
+            )
+            assert(
+              skipped.contains("emit again from that one"),
+              skipped,
+            )
+          case other => fail(s"Not told of each: $other"),
     )
 
   /**
@@ -1147,12 +1253,7 @@ class LiveValueSuite extends FunSuite:
         assertEquals(words, List(Word("a"), Word("b")))
         assertEquals(looked, List("c", "d"))
         assertEquals(
-          conversations(1)
-            .messages
-            .last
-            .parts
-            .collect { case result: MessagePart.ToolResult => result }
-            .map(_.output),
+          told(conversations(1)),
           List(
             "ok",
             "ok",
@@ -1193,20 +1294,24 @@ class LiveValueSuite extends FunSuite:
         assertEquals(conversations.size, 1),
     )
 
-  test("done after elements written as JSON, none emitted, ends with those"):
+  test("done before the answer is emitted is not taken, and the answer comes"):
     run(
       for
         (llm, sent) <- streamer(
-          Stream(
-            wrote("""[{"text":"a"},{"text":"b"}]"""),
-            done,
-          ) ++ toolStop,
+          Stream(done) ++ toolStop,
+          Stream(emits("root", page("Hi", "w")), done) ++ toolStop,
         )
-        words         <- emitted(llm).flatMap(_.value.compile.toList)
+        title <- llm
+          .query
+          .send[Page](Conversation.userSays("Translate."))
+          .map(_.value.title)
         conversations <- sent
       yield
-        assertEquals(words, List(Word("a"), Word("b")))
-        assertEquals(conversations.size, 1),
+        assertEquals(title, "Hi")
+        assert(
+          told(conversations(1)).head.contains("call `done` again"),
+          conversations(1),
+        ),
     )
 
   test("done beside a tool to run is not taken, and the stream goes on"):
@@ -1227,20 +1332,15 @@ class LiveValueSuite extends FunSuite:
         assertEquals(words, List(Word("a"), Word("b")))
         assertEquals(looked, List("b"))
         assertEquals(conversations.size, 2)
-        conversations(1)
-          .messages
-          .last
-          .parts
-          .collect { case result: MessagePart.ToolResult => result }
-          .map(_.output) match
-            case List(taken, found, untaken) =>
-              assertEquals(taken, "ok")
-              assertEquals(found, "b, as looked up")
-              assert(
-                untaken.contains("call `done` again"),
-                untaken,
-              )
-            case other => fail(s"Not told of each: $other"),
+        told(conversations(1)) match
+          case List(taken, found, untaken) =>
+            assertEquals(taken, "ok")
+            assertEquals(found, "b, as looked up")
+            assert(
+              untaken.contains("call `done` again"),
+              untaken,
+            )
+          case other => fail(s"Not told of each: $other"),
     )
 
   test("done beside an element refused is not taken, before it or after"):
@@ -1260,14 +1360,14 @@ class LiveValueSuite extends FunSuite:
         yield
           assertEquals(words, List(Word("a"), Word("b")))
           assertEquals(conversations.size, 2)
-          val told = conversations(1)
+          val results = conversations(1)
             .messages
             .last
             .parts
             .collect { case result: MessagePart.ToolResult => result }
           assert(
-            told.find(_.tool == "done").exists(_.output.contains(untaken)),
-            told,
+            results.find(_.tool == "done").exists(_.output.contains(untaken)),
+            results,
           ),
       ),
     )
@@ -1441,12 +1541,12 @@ class LiveValueSuite extends FunSuite:
         case other => fail(s"Not cancelled: $other"),
     )
 
-  test("a reply giving no elements through emit, nor as JSON, is asked again"):
+  test("a stream written as JSON, not given through emit, is asked again"):
     run(
       for
         (llm, sent) <- streamer(
-          written("Here are the words."),
           written("""[{"text":"a"}]"""),
+          Stream(emit("a"), done) ++ toolStop,
         )
         words         <- emitted(llm).flatMap(_.value.compile.toList)
         conversations <- sent
@@ -1501,24 +1601,70 @@ class LiveValueSuite extends FunSuite:
       ),
     )
 
-  test("a stream is asked for as a list, and read from a whole reply as one"):
+  test("a stream is asked for as a handle, and never read from JSON alone"):
     assertEquals(
       Schema[Stream[IO, Word]].json,
-      Schema[List[Word]].json,
+      Json.obj(
+        "type"   -> "string".asJson,
+        "stream" -> Schema[Word].json,
+      ),
     )
     intercept[UnsupportedOperationException](
       Schema[Stream[IO, Word]].encoder(Stream.emit(Word("a"))),
     )
+    List(
+      handle("w"),
+      Json.arr(word("a")),
+      "w".asJson,
+    ).foreach(words =>
+      assert(
+        Schema[Page]
+          .decoder
+          .decodeJson(Json.obj("title" -> "Hi".asJson, "words" -> words))
+          .isLeft,
+        words,
+      ),
+    )
+
+  test("the model is told how to emit, and of handles only where it has any"):
     run(
-      Schema[Page]
-        .decoder
-        .decodeJson(Json.obj(
-          "title" -> Json.fromString("Hi"),
-          "words" -> Json.arr(Json.obj("text" -> Json.fromString("a"))),
-        ))
-        .liftTo[IO]
-        .flatMap(_.words.compile.toList)
-        .map(words => assertEquals(words, List(Word("a")))),
+      for
+        (llm, sent) <- streamer(
+          Stream(done) ++ toolStop,
+          Stream(emits("root", page("Hi", "w")), done) ++ toolStop,
+        )
+        // Given before its request is sent, so waited for to its end.
+        _ <- llm.query.send[Stream[IO, Word]]("Translate.").flatMap(_.attempts)
+        _ <- llm.query.send[Page]("Translate.").flatMap(_.attempts)
+        conversations <- sent
+      yield conversations.map(_.messages.last.text) match
+        case List(flat, nested) =>
+          assert(
+            flat.startsWith("Translate.\n\nGive your answer"),
+            flat,
+          )
+          assert(
+            flat.contains(Schema[Word].json.noSpaces),
+            flat,
+          )
+          assert(
+            flat.contains("Your answer is the stream `root`"),
+            flat,
+          )
+          assert(!flat.contains("handle"), flat)
+          assert(
+            nested.contains(Schema[Page].json.noSpaces),
+            nested,
+          )
+          assert(
+            nested.contains("as its one element"),
+            nested,
+          )
+          assert(
+            nested.contains("write a handle in its place"),
+            nested,
+          )
+        case other => fail(s"Not asked twice: $other"),
     )
 
   test("a request is what the user says, a conversation, or a lower layer's"):

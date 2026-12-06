@@ -97,7 +97,11 @@ class AbortSuite extends FunSuite:
       prompt
         .query
         .send[Stream[IO, String]](Conversation.userSays("Count."))
-        .flatMap(_.cancel) *> closed(served),
+        // Given before its request is sent, so cancelled once that has arrived.
+        .flatMap(answer =>
+          IO.fromFutureCancelable(IO((served.received, IO.unit))) *>
+            answer.cancel,
+        ) *> closed(served),
     )
 
   test("a stream cancelled before its reply begins closes its connection"):

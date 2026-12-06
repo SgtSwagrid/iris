@@ -67,7 +67,7 @@ object RunnableTool:
     arguments =>
       parse(arguments)
         .leftMap(_ => "They are not JSON.")
-        .flatMap(ValueReader.decoded(A, _))
+        .flatMap(ValueReader.decoded(A.decoder, _))
         .fold(
           why => s"The arguments could not be read:\n$why".pure[F],
           run,
@@ -96,5 +96,6 @@ private[iris] final case class Toolbox[F[_]](tools: List[RunnableTool[F]]):
     (using Applicative[F])
     : F[MessagePart.ToolResult] = tools
     .find(_.tool.name == call.tool)
-    .fold(s"No tool is named `${ call.tool }`.".pure[F])(_.run(call.arguments))
-    .map(MessagePart.ToolResult(call.id, call.tool, _))
+    .fold(Emitter.unknown(call).pure[F])(
+      _.run(call.arguments).map(MessagePart.ToolResult(call.id, call.tool, _)),
+    )

@@ -44,11 +44,12 @@ import scala.util.NotGiven
   * under `Left` or `Right`, and a union under the name of its alternative, as
   * `{"Int":1}`, which a value's class must tell, but for a union of literal
   * types alone, which is one of their values. A tuple is an array of its
-  * elements, and an fs2 `Stream` an array of its values, which
-  * [[QueryService.send]] delivers as the model writes them, but which cannot be
-  * said as JSON. A recursive type refers to itself through definitions in the
-  * schema, each type told apart by its full name and type arguments, so that
-  * `Tree[Int]` and `Tree[String]` are each defined.
+  * elements, and an fs2 `Stream` a handle, a string of `$` and a name the model
+  * chooses, as `"$words"`: [[QueryService.send]] delivers its values as the
+  * model gives them under that name, apart from the value holding it, and it
+  * cannot be said as JSON. A recursive type refers to itself through
+  * definitions in the schema, each type told apart by its full name and type
+  * arguments, so that `Tree[Int]` and `Tree[String]` are each defined.
   *
   * The schema describes a derived type, each of its cases and each of its
   * fields as its Scaladoc does: a type or case by its description, and a field
@@ -69,14 +70,14 @@ import scala.util.NotGiven
   *
   * @param read
   *   The decoder reading a value from JSON, which reports every failure at once
-  *   where accumulating, given the placeholders standing for streams.
+  *   where accumulating, given what opens the streams its handles name.
   */
 @implicitNotFound(
   "${A} has no Schema, so cannot be asked for or said as JSON. A case class, sealed trait or enum has one where each of its fields does, unless it has a circe Encoder of its own, and another type has one made by Schema.of or converted from one by imap or emap. Write `derives Schema` on a type to derive one anyway and be told which field has none; a type nested very deeply may need a higher -Xmax-inlines.",
 )
 final class Schema[A] private (
   val encoder: Encoder[A],
-  read: Schema.Holes => Decoder[A],
+  read: Schema.Streams => Decoder[A],
   private[iris] val name: TypeName,
   private[iris] val outline: (Schema[?] => Json) => Json,
   within: => List[Schema[?]] = Nil,
@@ -85,7 +86,7 @@ final class Schema[A] private (
   private[iris] val fieldless: Boolean = false,
   private[iris] val description: Option[String] = None,
   private[iris] val note: Option[String] = None,
-  arrives: => Arrival = Arrival.Whole,
+  private[iris] val streamed: Boolean = false,
 ):
 
   /**
@@ -95,28 +96,29 @@ final class Schema[A] private (
     */
   private[iris] lazy val parts: List[Schema[?]] = within
 
-  /** How a value is read while its JSON is still arriving, read when needed. */
-  private[iris] lazy val arrival: Arrival = arrives
-
   /**
-    * Whether a value can be read before its JSON is whole, as one holding a
-    * stream may be, other than within a list or map.
+    * The schemas of the elements of every stream a value may hold, its own
+    * first where it is one: none where it arrives whole, in one piece of JSON.
     */
-  private[iris] lazy val gradual: Boolean = Schema.gradual(this, Set.empty)
+  private[iris] lazy val elements: List[Schema[?]] = Schema
+    .elements(this, Set.empty)
+    .distinctBy(_.name.full)
+
+  /** Whether a value holds a stream, so arrives a piece at a time. */
+  private[iris] def gradual: Boolean = elements.nonEmpty
 
   /**
     * The decoder reading a value from JSON, which reports every failure at once
-    * where accumulating.
+    * where accumulating. It reads no stream, whose values lie outside the JSON
+    * holding its handle: only [[QueryService.send]] gives one.
     */
-  lazy val decoder: Decoder[A] = read(Nil)
+  lazy val decoder: Decoder[A] = read(Schema.unopened)
 
   /**
-    * The decoder reading a value from JSON in which each of `holes`, told apart
-    * by identity, stands for a stream already open, as a value holding streams
-    * is read before they are whole.
+    * The decoder reading a value from JSON, each stream in it being whichever
+    * `streams` opens for the name its handle gives.
     */
-  private[iris] def reading(holes: Schema.Holes): Decoder[A] =
-    if holes.isEmpty then decoder else read(holes)
+  private[iris] def reading(streams: Schema.Streams): Decoder[A] = read(streams)
 
   /** The JSON Schema of this type's values. */
   lazy val json: Json = Schema.rendered(this)
@@ -197,7 +199,7 @@ final class Schema[A] private (
     )
     : Schema[B] = copied(
     encoder.contramap(from),
-    holes => reading(holes).emap(to),
+    streams => reading(streams).emap(to),
     named,
     described.orElse(description),
   )
@@ -205,7 +207,7 @@ final class Schema[A] private (
   private def copied[B]
     (
       encoder: Encoder[B],
-      read: Schema.Holes => Decoder[B],
+      read: Schema.Streams => Decoder[B],
       named: TypeName = name,
       described: Option[String] = description,
       noted: Option[String] = note,
@@ -221,7 +223,7 @@ final class Schema[A] private (
     fieldless,
     described,
     noted,
-    arrival,
+    streamed,
   )
 
 object Schema extends DerivedSchemas:
@@ -265,7 +267,7 @@ object Schema extends DerivedSchemas:
   /** An optional value, which as a field may also be left out. */
   given [A : Schema as A]: Schema[Option[A]] = new Schema(
     Encoder.encodeOption(using A.encoder),
-    holes => Decoder.decodeOption(using A.reading(holes)),
+    streams => Decoder.decodeOption(using A.reading(streams)),
     applied("Option", A),
     describe =>
       Json.obj(
@@ -276,7 +278,6 @@ object Schema extends DerivedSchemas:
       ),
     List(A),
     optional = true,
-    arrives = A.arrival,
   )
 
   given [A : Schema as A]: Schema[List[A]] = listOf(A)
@@ -284,39 +285,39 @@ object Schema extends DerivedSchemas:
   /** The schema of a list of values of another, as its given is. */
   private[iris] def listOf[A](item: Schema[A]): Schema[List[A]] = listed(
     Encoder.encodeList(using item.encoder),
-    holes => Decoder.decodeList(using item.reading(holes)),
+    streams => Decoder.decodeList(using item.reading(streams)),
     applied("List", item),
     item,
   )
 
   given [A : Schema as A]: Schema[Vector[A]] = listed(
     Encoder.encodeVector(using A.encoder),
-    holes => Decoder.decodeVector(using A.reading(holes)),
+    streams => Decoder.decodeVector(using A.reading(streams)),
     applied("Vector", A),
     A,
   )
 
   given [A : Schema as A]: Schema[Seq[A]] = listed(
     Encoder.encodeSeq(using A.encoder),
-    holes => Decoder.decodeSeq(using A.reading(holes)),
+    streams => Decoder.decodeSeq(using A.reading(streams)),
     applied("Seq", A),
     A,
   )
 
   given [A : Schema as A]: Schema[Set[A]] = listed(
     Encoder.encodeSet(using A.encoder),
-    holes => Decoder.decodeSet(using A.reading(holes)),
+    streams => Decoder.decodeSet(using A.reading(streams)),
     applied("Set", A),
     A,
     unique = true,
   )
 
   /**
-    * A stream of values, as an array of them. [[QueryService.send]] hands it
-    * over as soon as its array begins, each value then read as soon as the
-    * model has written it; a stream read from a reply already whole holds its
-    * values from the start. A stream cannot be said as JSON, as it would have
-    * to be run: say a list of its values instead.
+    * A stream of values, as a handle: a string of `$` and a name the model
+    * chooses for it. [[QueryService.send]] gives the stream as soon as the
+    * value holding its handle is read, and each of its values as the model
+    * gives it under that name. A stream cannot be said as JSON, as it would
+    * have to be run: say a list of its values instead.
     *
     * @tparam F
     *   The effect type, which [[QueryService.send]] must share.
@@ -333,22 +334,32 @@ object Schema extends DerivedSchemas:
         "A Stream cannot be said as JSON, as it would have to be run: say a list of its values instead.",
       ),
     ),
-    holes =>
-      standingIn(
-        holes,
-        Decoder
-          .decodeList(using A.reading(holes))
-          .map[Stream[F, A]](Stream.emits),
+    streams =>
+      Decoder.instance(cursor =>
+        cursor
+          .as[String]
+          .toOption
+          .filter(_.startsWith(handle))
+          .toRight("Expected a stream's handle, as \"$name\"")
+          .flatMap(named => streams(named.stripPrefix(handle), A))
+          .bimap(
+            why => DecodingFailure(Reason.CustomReason(why), cursor),
+            _.asInstanceOf[Stream[F, A]],
+          ),
       ),
     TypeName("fs2.Stream", "Stream").applied(List(A.name)),
-    arrayOf(A),
+    describe =>
+      Json.obj(
+        "type"   -> "string".asJson,
+        "stream" -> describe(A),
+      ),
     List(A),
-    arrives = Arrival.Streamed(A),
+    streamed = true,
   )
 
   given [A : Schema as A]: Schema[Map[String, A]] = new Schema(
     Encoder.encodeMap[String, A](using summon, A.encoder),
-    holes => Decoder.decodeMap[String, A](using summon, A.reading(holes)),
+    streams => Decoder.decodeMap[String, A](using summon, A.reading(streams)),
     applied("Map", Schema[String], A),
     describe =>
       Json.obj(
@@ -465,11 +476,11 @@ object Schema extends DerivedSchemas:
           .find((_, test) => test(value))
           .fold(Json.Null)((schema, _) => schema.encoder(value)),
       ),
-      holes =>
+      streams =>
         Decoder.instance(cursor =>
           alternatives
             .view
-            .map((schema, _) => schema.reading(holes)(cursor))
+            .map((schema, _) => schema.reading(streams)(cursor))
             .collectFirst { case Right(value) => value.asInstanceOf[A] }
             .toRight(DecodingFailure(
               Reason.CustomReason(s"Expected one of ${ alternatives
@@ -483,6 +494,18 @@ object Schema extends DerivedSchemas:
         Json.obj("anyOf" -> alternatives.map(_._1).map(describe).asJson),
       alternatives.map(_._1),
     )
+
+  /**
+    * The JSON Schema of a value of any of several types, or of the one where
+    * there is one, each type that recurs among them defined once.
+    */
+  private[iris] def any(schemas: List[Schema[?]]): Json = schemas match
+    case List(only) => only.json
+    case several    => anyOf[Any](
+        TypeName.standard("Any"),
+        several,
+        several.as(_ => false),
+      ).json
 
   /**
     * The schema of any other union: an object holding one of its alternatives
@@ -591,7 +614,7 @@ object Schema extends DerivedSchemas:
   private def listed[C]
     (
       encoder: Encoder[C],
-      read: Holes => Decoder[C],
+      read: Streams => Decoder[C],
       name: TypeName,
       item: Schema[?],
       unique: Boolean = false,
@@ -606,7 +629,7 @@ object Schema extends DerivedSchemas:
 
   /** An array of items, each as the item's schema describes it. */
   private def arrayOf
-    (item: Schema[?], unique: Boolean = false)
+    (item: Schema[?], unique: Boolean)
     (describe: Schema[?] => Json)
     : Json = Json
     .obj(
@@ -626,11 +649,10 @@ object Schema extends DerivedSchemas:
     )
     : Schema[B] = new Schema(
     inner.encoder.contramap(from),
-    holes => inner.reading(holes).map(to),
+    streams => inner.reading(streams).map(to),
     applied(name, inner),
     describe => describe(inner),
     List(inner),
-    arrives = inner.arrival,
   )
 
   private def tuple[T]
@@ -649,7 +671,7 @@ object Schema extends DerivedSchemas:
             .map(_.encoder(_)),
         ),
       ),
-      holes =>
+      streams =>
         accumulating(cursor =>
           if !cursor.values.exists(_.size == schemas.size) then
             DecodingFailure(
@@ -660,7 +682,9 @@ object Schema extends DerivedSchemas:
             schemas
               .zipWithIndex
               .traverse((schema, index) =>
-                schema.reading(holes).tryDecodeAccumulating(cursor.downN(index)),
+                schema
+                  .reading(streams)
+                  .tryDecodeAccumulating(cursor.downN(index)),
               )
               .map(values => build(Tuple.fromArray(values.toArray))),
         ),
@@ -673,17 +697,6 @@ object Schema extends DerivedSchemas:
           "minItems"    -> schemas.size.asJson,
         ),
       schemas,
-      arrives = Arrival.Assembled(
-        {
-          case index: Int => schemas.lift(index)
-          case _          => None
-        },
-        awaited(
-          schemas
-            .zipWithIndex
-            .map((schema, index) => (index, schema, !schema.optional)),
-        ),
-      ),
     )
 
   /**
@@ -721,12 +734,12 @@ object Schema extends DerivedSchemas:
               .flatMap(_.written(_)),
           ),
         ),
-      holes =>
+      streams =>
         accumulating(cursor =>
           if !cursor.value.isObject then expected("object", cursor).invalidNel
           else
             fields
-              .traverse(_.read(cursor, holes))
+              .traverse(_.read(cursor, streams))
               .map(values => build(Tuple.fromArray(values.toArray))),
         ),
       name,
@@ -739,42 +752,7 @@ object Schema extends DerivedSchemas:
       definable = true,
       fieldless = labels.isEmpty,
       description = doc.flatMap(_.description),
-      arrives = Arrival.Assembled(
-        {
-          case label: String => fields.find(_.label == label).map(_.schema)
-          case _             => None
-        },
-        awaited(
-          fields.map(field => (field.label, field.schema, field.required)),
-        ),
-      ),
     )
-
-  /**
-    * The members still to come of a value read from its members, written in
-    * order, where the rest are enough to make it up: each up to the last begun
-    * has settled, or has not begun and may be left out, and each after it is a
-    * stream that must be written, handed over before it begins.
-    *
-    * @param members
-    *   Each member's key, schema, and whether it must be written.
-    */
-  private def awaited
-    (members: List[(String | Int, Schema[?], Boolean)])
-    (
-      settled: Set[String | Int],
-      begun: Set[String | Int],
-    )
-    : Option[List[String | Int]] =
-    val (written, unwritten) =
-      members.splitAt(members.lastIndexWhere((key, _, _) => begun(key)) + 1)
-    Option.when(
-      written.forall((key, _, required) =>
-        settled(key) || !required && !begun(key),
-      ) && unwritten.forall((_, schema, required) =>
-        required && schema.arrival.streamed,
-      ),
-    )(unwritten.map(_._1))
 
   /**
     * A field of a case class.
@@ -810,11 +788,15 @@ object Schema extends DerivedSchemas:
       Option.unless(unset)(label -> json)
 
     /** The field read from its object, or its default where it is left out. */
-    def read(cursor: HCursor, holes: Holes): Decoder.AccumulatingResult[Any] =
+    def read
+      (cursor: HCursor, streams: Streams)
+      : Decoder.AccumulatingResult[Any] =
       val field = cursor.downField(label)
       default
         .filter(_ => field.failed)
-        .fold(schema.reading(holes).tryDecodeAccumulating(field))(_().validNel)
+        .fold(schema.reading(streams).tryDecodeAccumulating(field))(
+          _().validNel,
+        )
 
     /**
       * The field's schema, described in its own words and then its type's, so
@@ -857,28 +839,17 @@ object Schema extends DerivedSchemas:
         val (label, schema) = cases(ordinal(value))
         if bare then label.asJson else Json.obj(label -> schema.encoder(value)),
       ),
-      holes =>
+      streams =>
         accumulating(cursor =>
           if bare then
             cursor.as[String].toValidatedNel.andThen(enumerated(cases, cursor))
-          else tagged(cases, cursor, holes),
+          else tagged(cases, cursor, streams),
         ),
       name,
       describe => if bare then enumeration(cases) else tagging(cases, describe),
       if bare then Nil else cases.map(_._2),
       definable = definable,
       description = description,
-      arrives =
-        if bare then Arrival.Whole
-        else
-          Arrival.Assembled(
-            {
-              case label: String => cases.find(_._1 == label).map(_._2)
-              case _             => None
-            },
-            (settled, _) =>
-              Option.when(cases.exists((label, _) => settled(label)))(Nil),
-          ),
     )
 
   /** The case a bare union names, read from an object of no fields. */
@@ -900,12 +871,12 @@ object Schema extends DerivedSchemas:
     (
       cases: List[(String, Schema[Any])],
       cursor: HCursor,
-      holes: Holes,
+      streams: Streams,
     )
     : Decoder.AccumulatingResult[A] = cases
     .find((label, _) => cursor.keys.exists(_.exists(_ == label)))
     .fold(oneOf(cases, cursor).invalidNel)((label, schema) =>
-      schema.reading(holes).tryDecodeAccumulating(cursor.downField(label)),
+      schema.reading(streams).tryDecodeAccumulating(cursor.downField(label)),
     )
     .map(_.asInstanceOf[A])
 
@@ -964,30 +935,17 @@ object Schema extends DerivedSchemas:
     )
 
   /**
-    * Placeholders standing for streams already open, each with the stream it
-    * stands for, told apart by identity from any JSON the model wrote.
+    * What opens the stream a handle names, given the name and the schema of the
+    * stream's elements, or says why it cannot.
     */
-  private[iris] type Holes = List[(Json, Any)]
+  private[iris] type Streams = (String, Schema[?]) => Either[String, Any]
 
-  /**
-    * A stream's decoder, reading a placeholder of `holes` as the stream it
-    * stands for, and any other JSON as `whole` does.
-    */
-  private def standingIn[A](holes: Holes, whole: Decoder[A]): Decoder[A] =
-    if holes.isEmpty then whole
-    else
-      new Decoder[A]:
+  /** What marks a string as a stream's handle, before the stream's name. */
+  private[iris] val handle: String = "$"
 
-        override def apply(cursor: HCursor): Decoder.Result[A] =
-          standing(cursor).fold(whole(cursor))(Right(_))
-
-        override def decodeAccumulating
-          (cursor: HCursor)
-          : Decoder.AccumulatingResult[A] =
-          standing(cursor).fold(whole.decodeAccumulating(cursor))(_.validNel)
-
-        private def standing(cursor: HCursor): Option[A] = holes.collectFirst:
-          case (hole, stream) if hole eq cursor.value => stream.asInstanceOf[A]
+  /** Opens no stream, as a value read from JSON alone holds none. */
+  private val unopened: Streams = (_, _) =>
+    Left("A stream cannot be read from JSON alone, only where it is asked for")
 
   /** A decoder that, where accumulating, reports every failure at once. */
   private def accumulating[A]
@@ -1033,16 +991,16 @@ object Schema extends DerivedSchemas:
     Option.when(schema.definable)(schema.name.full)
 
   /**
-    * Whether a value can be read before its JSON is whole: it is a stream, or
-    * is read from its members, one of which can be, a type met again within
-    * itself having been looked into already.
+    * The schemas of the elements of every stream within a type's values, a type
+    * met again within itself having been looked into already.
     */
-  private def gradual(schema: Schema[?], within: Set[String]): Boolean =
-    schema.arrival match
-      case Arrival.Streamed(_)     => true
-      case Arrival.Assembled(_, _) => !definition(schema).exists(within) &&
-        schema.parts.exists(gradual(_, within ++ definition(schema)))
-      case Arrival.Whole => false
+  private def elements
+    (schema: Schema[?], within: Set[String])
+    : List[Schema[?]] =
+    if definition(schema).exists(within) then Nil
+    else
+      schema.parts.filter(_ => schema.streamed) ++
+        schema.parts.flatMap(elements(_, within ++ definition(schema)))
 
   /** The types, by full name, met again within themselves. */
   private def recurring
