@@ -12,7 +12,7 @@ import munit.FunSuite
   * @param summary
   *   Not what describes it.
   */
-@prompt("A review of a piece of writing.") @prompt("Kept short.")
+@prompt("A review of a piece of writing.")
 final case class Review
   (
     @prompt("The review in a sentence.")
@@ -85,7 +85,11 @@ final case class Marked
   )
   derives Schema
 
-@prompt("A pair of a kind.") @prompt("Its halves are alike.")
+// Scalafmt would run the two together on one line.
+// format: off
+@prompt("A pair of a kind.")
+@prompt("Its halves are alike.")
+// format: on
 final case class Pair[A]
   (
     @prompt("The first of them.")
@@ -118,7 +122,7 @@ class DescriptionSuite extends FunSuite:
     val schema = Schema[Review].json.hcursor
     assertEquals(
       schema.get[String]("description"),
-      Right("A review of a piece of writing.\n\nKept short."),
+      Right("A review of a piece of writing."),
     )
     assertEquals(
       schema.downField("properties").downField("summary").focus,

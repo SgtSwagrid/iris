@@ -217,12 +217,14 @@ both.
 case class Review(
   summary: String,
   mood: Mood,
-  @prompt("Out of ten, where five is passable.") score: Score,
+  @prompt("Out of ten, where five is passable.")
+  score: Score,
 ) derives Schema
 
 @prompt("How the essay left its reader.")
 enum Mood:
-  @prompt("Glad to have read it.") case Pleased
+  @prompt("Glad to have read it.")
+  case Pleased
   case Indifferent, Annoyed
 ```
 

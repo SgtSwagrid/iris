@@ -115,7 +115,9 @@ what every module shares.
   (tested across modules by `ElsewhereSuite`). A field's words always come before its type's own description,
   never in place of it (the user wants the model to read both), joined as paragraphs, then any `described`
   words. The annotation is lower case, as the user wrote it, and lies in `query`, as the root package holds the
-  package `prompt`. `imap`/`emap` are inline so as to read the target type's. Test derivation from
+  package `prompt`. A `@prompt` is always written on a line of its own (the user's style, 2026-12-06), above the type,
+  case or field it describes, in sources, README and Scaladoc alike; Scalafmt runs two in a row together, so
+  those are kept apart with `// format: off`. `imap`/`emap` are inline so as to read the target type's. Test derivation from
   outside the package (`SchemaSuite` is in `com.alecdorrington.example`), as inline code reaches private
   helpers only through accessors.
 - A value holding an `fs2.Stream` (`Schema.gradual`) is given through tools, never read from JSON still being

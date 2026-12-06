@@ -15,7 +15,8 @@ import scala.quoted.*
   * @prompt("A review of an essay, for its author.")
   * case class Review(
   *   summary: String,
-  *   @prompt("Out of ten, where five is passable.") score: Int,
+  *   @prompt("Out of ten, where five is passable.")
+  *   score: Int,
   * )
   * }}}
   *
