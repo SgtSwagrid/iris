@@ -257,6 +257,8 @@ pages = [{"l":"index.html#","e":false,"i":"","n":"Iris","t":"Iris","d":"","k":"s
 {"l":"com/alecdorrington/iris/query/Schema$.html#given_Schema_T-75b","e":false,"i":"","n":"given_Schema_T","t":"given_Schema_T: [T <: Tuple] => ProductOf[T] => Schema[T]","d":"com.alecdorrington.iris.query.Schema","k":"given","x":""},
 {"l":"com/alecdorrington/iris/query/Schema$.html#given_Schema_Vector-ffffff3d","e":false,"i":"","n":"given_Schema_Vector","t":"given_Schema_Vector: [A] => Schema[A] => Schema[Vector[A]]","d":"com.alecdorrington.iris.query.Schema","k":"given","x":""},
 {"l":"com/alecdorrington/iris/query/Schema$.html#of-fffff015","e":false,"i":"","n":"of","t":"of[A : Encoder : Decoder](json: Json): Schema[A]","d":"com.alecdorrington.iris.query.Schema","k":"def","x":""},
+{"l":"com/alecdorrington/iris/query/prompt.html#","e":false,"i":"","n":"prompt","t":"prompt(val text: String) extends ConstantAnnotation","d":"com.alecdorrington.iris.query","k":"class","x":""},
+{"l":"com/alecdorrington/iris/query/prompt.html#text-0","e":false,"i":"","n":"text","t":"text: String","d":"com.alecdorrington.iris.query.prompt","k":"val","x":""},
 {"l":"com/alecdorrington/iris/Conversation$.html#","e":false,"i":"","n":"Conversation","t":"Conversation","d":"com.alecdorrington.iris","k":"object","x":""},
 {"l":"com/alecdorrington/iris/Conversation$.html#userSays-d2d","e":false,"i":"","n":"userSays","t":"userSays(content: into[UserPart]*): Conversation","d":"com.alecdorrington.iris.Conversation","k":"def","x":""},
 {"l":"com/alecdorrington/iris/Conversation.html#","e":false,"i":"","n":"Conversation","t":"Conversation(messages: List[Message] = ..., instructions: Option[String] = ...)","d":"com.alecdorrington.iris","k":"class","x":""},
