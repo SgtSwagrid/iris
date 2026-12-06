@@ -143,14 +143,15 @@ is made, and a request with none fails with `ApiError.Misconfigured`.
   elements: measured on Haiku 4.5 with the earlier `emit`, one element a call, it batches emits per reply and
   interleaves lookups as told. In the reply giving its last element the model calls
   `done` (the user chose a tool of its own over a flag on `emit`), and that reply ends the value
-  with no request after it (`Turn.ends`), unless it also asks for another tool, has an emission refused, or has
+  with no request after it, unless it also asks for another tool, has an emission refused (`Turn.settled`), or has
   yet to give `root` its element, when `done` is told it was not taken (`Emitter.unfinished`) and the value goes
-  on. Measured on Haiku 4.5 and 5.5 (2026-10-31, 16 runs), `done` came with the last emit
+  on. `done` naming a stream ends that one alone (in core's CLAUDE.md), and a reply leaving none going ends the
+  value as `done` does. Measured on Haiku 4.5 and 5.5 (2026-10-31, 16 runs), `done` came with the last emit
   every time, never early, sparing the request each value otherwise ends with to hear the model stop. What
   each call is told is kept aligned with the calls (`Turn.told`), never by id, which Gemini repeats. Tools for the host to run are refused beside `emit`
   (`Emitter.unclaimed`), as an answer already given could not end at their calls, as are tools named `emit` or
   `done`; a call of a tool nobody runs is told there is none (`Emitter.unknown`). Gemini refuses a tool whose object schema has no properties, so `Gemini` declares one taking
-  nothing (`properties` empty, and `additionalProperties` absent or `false`), as `done`, with no `parameters`;
+  nothing (`properties` empty, and `additionalProperties` absent or `false`) with no `parameters`;
   a map's schema, or one with no `properties` at all, is sent as it is.
   Each request after a round (and any correction after one) closes with a breakpoint of Iris's own
   (`PromptRequest.cacheAll`, added by `ProviderPromptService` as it is sent, so the conversation an agent goes on with holds
