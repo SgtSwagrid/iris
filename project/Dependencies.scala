@@ -5,12 +5,12 @@ object Dependencies:
 
   object V:
 
-    val sttpClient = "4.1.3"
+    val sttpClient = "4.1.5"
     val circe      = "0.14.17"
     val cats       = "2.13.0"
     val catsEffect = "3.7.1"
     val munit      = "1.3.6"
-    val fs2        = "3.14.0"
+    val fs2        = "3.16.0"
 
   lazy val sttpClient = libraryDependencies ++= Seq(
     "com.softwaremill.sttp.client4" %% "core" % V.sttpClient,
