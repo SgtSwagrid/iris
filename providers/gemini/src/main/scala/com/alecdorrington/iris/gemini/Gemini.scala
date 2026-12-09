@@ -224,14 +224,51 @@ object Gemini extends Provider:
       "temperature"     -> settings.temperature.asJson,
       "topP"            -> settings.topP.asJson,
       "stopSequences"   -> JsonHttp.unlessEmpty(settings.stopSequences),
-      "thinkingConfig"  -> settings.effort.map(thinking).asJson,
+      "thinkingConfig"  -> settings.effort.map(thinking(model, _)).asJson,
     ),
   )
 
-  private def thinking(effort: Effort): Json =
-    Json.obj("thinkingBudget" -> budget(effort).asJson)
+  /**
+    * The thinking a model is asked for: a level, as Gemini 3 and later take
+    * (Gemini 4 takes no budget, mapping one to the nearest level with a
+    * warning), or a budget, as Gemini 2.5 takes, refusing a level.
+    */
+  private def thinking(model: ProviderModel, effort: Effort): Json =
+    if budgeted.contains(model) then
+      Json.obj("thinkingBudget"   -> budget(effort).asJson)
+    else Json.obj("thinkingLevel" -> level(model, effort).asJson)
 
-  /** The thinking budget for an effort, which every thinking model accepts. */
+  /**
+    * The models told how much to think by a budget of thinking tokens, which
+    * refuse a level. The others, unlisted ones included, take a level.
+    */
+  private val budgeted: Set[ProviderModel] = Set(
+    GeminiModel.Gemini2_5Pro,
+    GeminiModel.Gemini2_5Flash,
+    GeminiModel.Gemini2_5FlashLite,
+  )
+
+  /**
+    * The models whose thinking level goes no higher than `high`. The others,
+    * unlisted ones included, go to `xhigh`.
+    */
+  private val cappedAtHigh: Set[ProviderModel] = Set(
+    GeminiModel.Gemini4Carbon,
+    GeminiModel.Gemini4Argon,
+    GeminiModel.Gemini3_8Flash,
+    GeminiModel.Gemini3_6Flash,
+    GeminiModel.Gemini3_5FlashLite,
+    GeminiModel.Gemini3_1FlashLite,
+  )
+
+  /** The thinking level for an effort, which every model taking one accepts. */
+  private def level(model: ProviderModel, effort: Effort): String = effort match
+    case Effort.Low    => "low"
+    case Effort.Medium => "medium"
+    case Effort.High   => "high"
+    case Effort.Max => if cappedAtHigh.contains(model) then "high" else "xhigh"
+
+  /** The thinking budget for an effort, within every Gemini 2.5 model's range. */
   private def budget(effort: Effort): Int = effort match
     case Effort.Low    => 1_024
     case Effort.Medium => 4_096
