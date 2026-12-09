@@ -125,8 +125,8 @@ apart, is `0`. `inputTokens`, `cachedTokens` and `outputTokens` total them, and 
 A model that thinks before it answers can be told how much to think with an
 [`Effort`](core/src/main/scala/com/alecdorrington/iris/prompt/Effort.scala), from `Low` to `Max`. Less thought is quicker and
 cheaper, and leaves more of the token limit for the answer, where a hard request can otherwise be thought
-about until none is left. It is sent as Anthropic's `effort`, OpenAI's `reasoning_effort` and a Gemini
-thinking budget; a model that cannot be told refuses the request.
+about until none is left. It is sent as Anthropic's `effort`, OpenAI's `reasoning_effort` and Gemini's
+thinking level (a thinking budget to Gemini 2.5); a model that cannot be told refuses the request.
 
 ### Conversations
 

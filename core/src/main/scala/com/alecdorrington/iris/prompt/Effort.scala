@@ -8,7 +8,9 @@ package prompt
   * the request with [[ApiError.Unsuccessful]].
   *
   * OpenAI's models that go no higher than [[High]], such as GPT-5, are sent it
-  * for [[Max]]; Gemini is sent a thinking-token budget.
+  * for [[Max]]. Gemini is sent a thinking level, [[Max]] as `xhigh` or as
+  * `high` on the models going no higher, such as Gemini 4 Carbon, and Gemini
+  * 2.5 a thinking-token budget.
   */
 enum Effort:
 
