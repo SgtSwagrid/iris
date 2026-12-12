@@ -95,8 +95,8 @@ class AbortSuite extends FunSuite:
   test("a cancelled answer closes its connection, though its reply goes on"):
     serving(Some(begun))((served, prompt) =>
       prompt
-        .query
-        .send[Stream[IO, String]](Conversation.userSays("Count."))
+        .query[Stream[IO, String]]
+        .run(Conversation.userSays("Count."))
         // Given before its request is sent, so cancelled once that has arrived.
         .flatMap(answer =>
           IO.fromFutureCancelable(IO((served.received, IO.unit))) *>

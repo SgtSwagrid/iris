@@ -37,7 +37,7 @@ with it:
 
 | Artifact         | Holds                                                                      |
 |------------------|----------------------------------------------------------------------------|
-| `iris-core`      | The prompt, query and agent layers, conversations, usage and schemas      |
+| `iris-core`      | The prompt layer, queries, workflows, conversations, usage and schemas    |
 | `iris-http`      | The api layer, and what every provider shares over HTTP                   |
 | `iris-anthropic` | `Anthropic` and its models, `AnthropicModel`                              |
 | `iris-openai`    | `OpenAi` and its models, `OpenAiModel`                                    |
@@ -48,32 +48,30 @@ A library that is handed a prompt service by its host needs only `iris-core`.
 
 ## 🚀 Usage
 
-Iris is four layers, each a service of its own, made from the one below it, and each public, so that you
-send to whichever you need:
+Iris is two layers of service, each public, the upper made from the lower, and over them queries: steps
+asking the model for a value of a type, which are put together into [workflows](#workflows).
 
-| Layer                                                                 | One request means                                | Service          |
-|-----------------------------------------------------------------------|--------------------------------------------------|------------------|
-| [`api`](providers/http/src/main/scala/com/alecdorrington/iris/api/Api.scala)             | one exchange with a provider, in its own JSON    | `ApiService`     |
-| [`prompt`](core/src/main/scala/com/alecdorrington/iris/prompt/Prompt.scala)       | one exchange of text with the model              | `PromptService`  |
-| [`query`](core/src/main/scala/com/alecdorrington/iris/query/Query.scala)         | one value of a type, read from what it wrote     | `QueryService`   |
-| [`agent`](core/src/main/scala/com/alecdorrington/iris/agent/Agent.scala)         | one value, with tools run until it comes         | `AgentService`   |
+| Layer                                                                 | One request means                                | Made by                           |
+|-----------------------------------------------------------------------|--------------------------------------------------|-----------------------------------|
+| [`api`](providers/http/src/main/scala/com/alecdorrington/iris/api/Api.scala)             | one exchange with a provider, in its own JSON    | `provider.api`, an `ApiService`   |
+| [`prompt`](core/src/main/scala/com/alecdorrington/iris/prompt/Prompt.scala)       | one exchange of text with the model              | `model.prompt`, a `PromptService` |
+| [`query`](core/src/main/scala/com/alecdorrington/iris/query/QueryWorkflow.scala) | one value of a type, with tools run until it comes | `prompt.query[A]`, a `QueryWorkflow` |
 
-Each service is built with its layer's settings (`ApiConfig`, `PromptConfig`, `QueryConfig`, `AgentConfig`),
-every one defaulted, and each request may set its own for one call. A request holds the request of the
-layer below (`agentRequest.query.prompt.conversation`), and every `send` takes text, a conversation or a
-lower layer's request as well as its own, filling in the rest from its service's settings.
+Each service is built with its layer's settings (`ApiConfig`, `PromptConfig`), every one defaulted, and each
+request may set its own for one call. A query is set by its own methods (`withTools`, `withMaxAttempts`,
+`withContext` and the rest), each giving a copy of it, and its `run` takes text, a conversation or a
+`PromptRequest`, as a prompt's `send` does.
 
-Each layer is a package of its own (`com.alecdorrington.iris.prompt`, `.query`, `.agent`, `.api`), beside
+Each is a package of its own (`com.alecdorrington.iris.prompt`, `.query`, `.workflow`, `.api`), beside
 the vocabulary they share (`Conversation`, `Message`, `Usage`) in `com.alecdorrington.iris`, and each provider
-another (`.anthropic`, `.openai`, `.gemini`). A stack is built from its model, one step a layer:
+another (`.anthropic`, `.openai`, `.gemini`). A stack is built from its model, one step at a time:
 
 ```scala
-import com.alecdorrington.iris.agent.*
 import com.alecdorrington.iris.anthropic.AnthropicModel
 import com.alecdorrington.iris.query.*
 
 AnthropicModel.ClaudeSonnet5_5.prompt[IO]().use: prompt =>
-  prompt.agent(dictionary).send[Review]("Review this essay: ...")
+  prompt.query[Review].withTools(dictionary).run("Review this essay: ...")
 ```
 
 `model.prompt[IO]()` makes the model's prompt service, with an API service and HTTP client of its own,
@@ -144,7 +142,7 @@ yield second.text
 
 ### Typed answers
 
-The query layer asks for a value of any type, `String` included, alike for every type: a
+A query, `prompt.query[A]`, asks for a value of any type, `String` included, alike for every type: a
 [`QueryResponse`](core/src/main/scala/com/alecdorrington/iris/query/Query.scala) holding its `value`, read and validated against the
 type's schema, and its `attempts`, an effect giving every `PromptResponse` it took, the last the one the
 value was read from; `usage` and `cost` total them. The attempts are an effect as a value may be given
@@ -159,7 +157,8 @@ enum Mood:
 
 case class Review(summary: String, mood: Mood, score: Int, quotes: List[String] = Nil)
 
-prompt.query.send[Review](s"Review this essay: $essay") // IO[QueryResponse[IO, Review]]
+prompt.query[Review].run(s"Review this essay: $essay")       // IO[QueryResponse[IO, Review]]
+prompt.query[Review].value.run(s"Review this essay: $essay") // IO[Review]
 ```
 
 `derives Schema` derives a type's schema once, beside it, rather than wherever it is needed, and where a
@@ -169,11 +168,11 @@ derives one anyway. Circe's `Json` has none, as it would tell the model nothing;
 deeply that deriving it goes beyond the compiler's limit of inlines, which `-Xmax-inlines` raises.
 
 A response that cannot be read, as one that is not JSON or leaves a field out, is answered with every reason
-it could not be, and the model is asked again, three times in all unless the service's
-`QueryConfig.maxAttempts`, or the request's own, says otherwise, as in
-`query.send[Review](QueryRequest(PromptRequest(conversation), maxAttempts = Some(5)))`. JSON is read from the whole reply, or else from its last code
+it could not be, and the model is asked again, three times in all unless `withMaxAttempts` says otherwise,
+as in `prompt.query[Review].withMaxAttempts(5).run(conversation)`. JSON is read from the whole reply, or else from its last code
 fence, though the model is asked for JSON alone; JSON amid prose with no fence is asked for again. The model
-is told what was wrong as circe says it. A reply asking for a tool is given at once, with no `value`. A reply
+is told what was wrong as circe says it. A reply asking for a tool the query does not [run](#tools) is asked
+again too. A reply
 that asking again could not help fails at once: one cut off at the token limit, which is never read, as what
 parses may be cut short, one the provider stopped, as on a refusal, and one saying nothing. A conversation in which
 the user says nothing fails with `PromptError.Unsendable` before any request. The last unreadable response fails
@@ -236,17 +235,17 @@ order, and a type converted to with `imap` or `emap` is described by its own.
 `String` is asked for as every type is: the model is told the schema `{"type":"string"}` and replies with a
 JSON string, which is read back as any other answer.
 
-What goes in is alike everywhere: `Conversation.userSays`, a conversation's `userSays` and `modelSays`, and the
-query and agent layers' `send`, each
+What goes in is alike everywhere: `Conversation.userSays`, a conversation's `userSays` and `modelSays`, and a
+query's `run`, each
 take any values with a [`Content`](core/src/main/scala/com/alecdorrington/iris/query/Content.scala), of any kinds together, as parts of one message in
 reading order. Text is said as it is, a part as itself, and any other value as JSON, as its `Schema` writes it,
 or else, where it has none, as its circe `Encoder` does:
 
 ```scala
-query.send[Review](Conversation.userSays(essay).withInstructions("Review the essay you are given."))
-query.send[Review](Conversation.userSays("Review this draft.", draft, MessagePart.CacheBreakpoint, "Be brief.")) // draft: Draft
-query.send[Review](conversation.modelSays(review).userSays("Now make it kinder."))
-query.send[Review](draft) // the draft alone, as JSON
+prompt.query[Review].run(Conversation.userSays(essay).withInstructions("Review the essay you are given."))
+prompt.query[Review].run(Conversation.userSays("Review this draft.", draft, MessagePart.CacheBreakpoint, "Be brief.")) // draft: Draft
+prompt.query[Review].run(conversation.modelSays(review).userSays("Now make it kinder."))
+prompt.query[Review].run(draft) // the draft alone, as JSON
 ```
 
 A value holding an fs2 `Stream`, as an answer may, has a schema but cannot be said, as its stream
@@ -273,7 +272,7 @@ provider's own structured output, so it works alike everywhere, and a cached pre
 
 Each `PromptResponse` also says what it `cost`, in US dollars, as a
 [`Usd`](core/src/main/scala/com/alecdorrington/iris/Usd.scala): each response priced as it came, at the
-[`Rates`](core/src/main/scala/com/alecdorrington/iris/Rates.scala) Iris lists for its model, and a query's or an agent's
+[`Rates`](core/src/main/scala/com/alecdorrington/iris/Rates.scala) Iris lists for its model, and a query's
 `cost` totals every response it took, as its `usage` does. Rates are per million tokens, one for each of
 `Usage`'s counts, as the provider charges on its standard tier, and a model charging more for a long prompt
 has rates `above` a number of prompt tokens, which then apply to the whole request. A price change the
@@ -299,7 +298,7 @@ discount of your own.
 
 `prompt.metered(meter)` runs a function on what each request spent, as its response ends: its `Usage`
 and its `cost`, `None` where Iris knows no rates for the model. It runs once for each prompt, so for every
-attempt of a query and every round of an agent, on that response before it is read, and once for warming
+attempt of a query and every round of its tools, on that response before it is read, and once for warming
 the cache. A request that fails with no response is not metered, nor a stream stopped before its end,
 which reports no usage. A meter that fails fails its request, and the meters of requests sent at once may
 run at once, so a meter adding to a total of its own keeps it safe:
@@ -314,13 +313,13 @@ A [`Budget`](core/src/main/scala/com/alecdorrington/iris/prompt/Budget.scala) li
 dollars, as for a session: every prompt service it limits spends from it, whatever its model or provider.
 A request is refused with `PromptError.OverBudget` once as much as the limit has been spent, before
 anything is sent, and is charged what its response cost when it ends. Every attempt of a query is charged,
-every round of an agent, and warming, as `metered` meters them, so a budget bounds a tool loop by what it
-spends, where an agent's `maxIterations` only counts its rounds.
+every round of its tools, and warming, as `metered` meters them, so a budget bounds a tool loop by what it
+spends, where a query's `withMaxIterations` only counts its rounds.
 
 ```scala
 for
   budget <- Budget[IO](Usd(BigDecimal(5)))
-  answer <- prompt.limitedBy(budget).query.send[String](conversation)
+  answer <- prompt.limitedBy(budget).query[String].run(conversation)
   left   <- budget.remaining
 yield (answer, left)
 ```
@@ -401,7 +400,7 @@ import fs2.Stream
 case class Word(text: String, translation: String)
 case class Page(title: String, words: Stream[IO, Word])
 
-query.send[Page](s"Translate: $text").flatMap { answer =>
+prompt.query[Page].run(s"Translate: $text").flatMap { answer =>
   answer.value.words.evalMap(show).compile.drain *> answer.usage
 }
 ```
@@ -443,43 +442,56 @@ told that there is none.
 
 ### Tools
 
-The agent layer runs tools: give it tools with what running each does, and it offers them to the model,
+A query runs tools: give it tools with what running each does (`withTools`), and it offers them to the model,
 runs any it asks for, tells it their outputs, and asks it to go on, as often as it asks, before giving the
 value. What a tool does, and whether it may, is yours to decide in `run`. A tool's arguments are a type with
 a `Schema`, which describes them to the model and reads them back; arguments that cannot be read, or are no
 JSON, are answered with why, for the model to call it again. A `run` that fails fails the request with its
 error, the model not told, so turn any failure the model should hear of into output instead. Each round
-is a query of its own, going on from the conversation the last one ended with, so it has its own
-`maxAttempts` attempts. An agent runs tools for as long as the model asks for them, unless its own
-`maxIterations` (in `AgentConfig`, or an `AgentRequest` for one request) caps the rounds: in the last, a call
+goes on from the conversation the last one ended with, and has its own `maxAttempts` attempts. A query runs
+tools for as long as the model asks for them, unless `withMaxIterations` caps the rounds: in the last, a call
 is answered as an unreadable reply is and asked again, so the value still comes, and a value holding a
-stream, given through `emit`, fails. Each round is a request, so bound what an agent may spend with a [budget](#budgets) either way.
-A call of a tool the agent was not given is asked again too. To run tools yourself, offer them in
+stream, given through `emit`, fails. Each round is a request, so bound what a query may spend with a [budget](#budgets) either way.
+A call of a tool the query was not given is asked again too. To run tools yourself, offer them in
 `PromptRequest.tools` and read the prompt layer's `PromptResponse.toolCalls`.
 
 ```scala
-import com.alecdorrington.iris.agent.RunnableTool
+import com.alecdorrington.iris.query.RunnableTool
 
 case class Lookup(word: String)
 
 val dictionary = RunnableTool.of[IO, Lookup]("dictionary", "Looks up a word.")(lookup =>
   IO(definitions(lookup.word)))
 
-prompt.agent(dictionary).send[Review](conversation)
+prompt.query[Review].withTools(dictionary).run(conversation)
 ```
 
-An `AgentResponse` gives its `value`, its `iterations`, the query of each round, and `responses`, every
-prompt they took, oldest first. A query's own `conversation` is the conversation as the model saw it last,
-its instructions included, which a query of the same type goes on from without being told them again.
+The `QueryResponse` gives its `value` and its `attempts`, every response the rounds took, oldest first. Its
+`conversation` is the conversation as the model saw it last, its instructions included, which a query of the
+same type goes on from without being told them again.
 
-A value holding a stream is given through `emit`, as a query gives it (see [Streaming](#streaming)), and
+A value holding a stream is given through `emit`, with tools as without (see [Streaming](#streaming)), and
 the model may call your tools between its elements: each tool is run once the response asking for it ends,
 and the streams go on in the next. `done` is not taken in a response that also asks for another tool, and
 the value goes on. A failing `run` ends its streams with its error. Taking only some of a stream's elements
 does not stop the model writing the rest, nor the tools it asks for running: `answer.cancel` does.
 
+Every call the model asks for costs a request to tell it the result, so a chain of calls costs one each.
+`Action.tool` gives tools as one more tool, `actions`, through which the model asks for several of their calls
+together: a `Call` of one tool, a `Sequential` of actions run in turn, or a `Parallel` of actions run at once,
+nested as it likes. Iris runs them with no request between, and tells the model every result together, in the
+shape of what it asked for. A call may name its result with `as`, and a later call use it: a string in its
+arguments that is `$` and that name is replaced by the result, once the call naming it has run.
+
+```scala
+prompt.query[Review].withTools(dictionary, thesaurus, Action.tool(dictionary, thesaurus)).run(conversation)
+```
+
+An action naming a tool it was not given, or giving two results one name, is told to the model with nothing
+run. Offer `actions` beside the tools themselves, as above, or alone.
+
 Each round sends the whole conversation again, the rounds before it included, so each request after a round
-closes with a `MessagePart.CacheBreakpoint` of the agent's own: it reads every earlier round from the cache
+closes with a `MessagePart.CacheBreakpoint` of the query's own: it reads every earlier round from the cache
 and writes only its own, where the provider caches only what it is told to (Anthropic). The newest end alone
 is marked, after your own breakpoints, and where yours already mark the four blocks Anthropic allows, the
 rounds are left unmarked rather than crowd one of yours out. A write costs a quarter more than reading
@@ -497,7 +509,7 @@ for
   asked  <- prompt.send(PromptRequest(conversation, tools = List(weather)))
   call    = asked.toolCalls.head
   result  = MessagePart.ToolResult(call.id, "weather", lookUp(call))
-  answer <- prompt.query.send[String](conversation.modelSays(asked).toolSays(result))
+  answer <- prompt.query[String].run(conversation.modelSays(asked).toolSays(result))
 yield answer.value
 ```
 
@@ -534,8 +546,8 @@ val asking = (question: String) =>
 
 for
   _       <- prompt.warmCache(asking(""))
-  answers <- questions.parTraverse(question => query.send[String](asking(question)))
-yield answers.flatMap(_.value)
+  answers <- questions.parTraverse(question => prompt.query[String].run(asking(question)))
+yield answers.map(_.value)
 ```
 
 Requests sent at once cannot read what none of them has written yet, so `warmCache` writes the prefix first:
@@ -545,8 +557,8 @@ not, as when the last breakpoint opens a message to cache only what came before 
 a user can say.
 
 Anthropic caches only what it is told to, and a breakpoint marks the block before it, at most four blocks in
-one conversation (breakpoints in a row mark one), but breakpoints closing a conversation, as an agent puts
-after each round, mark its last block only where the others leave room. OpenAI and Gemini cache long
+one conversation (breakpoints in a row mark one), but breakpoints closing a conversation, as a query puts
+after each round of tools, mark its last block only where the others leave room. OpenAI and Gemini cache long
 prefixes of their own accord and are sent nothing. Each provider keeps a cache per model, and caches nothing
 shorter than its own minimum.
 
@@ -613,7 +625,7 @@ Iris does no throttling or logging of its own, and retries only what a provider 
 that each host wraps whichever layer it means in exactly the policy it wants. A middleware is a function from
 a service to another of its layer, and the prompt and api services have one method to write, `stream`, so a
 lambda is one. The prompt layer is where nearly every policy goes, as every request that spends passes
-through it, an agent's every round and a query's every attempt included:
+through it, a query's every attempt and every round of its tools included:
 
 ```scala
 def logged(prompt: PromptService[IO]): PromptService[IO] = request =>
@@ -633,6 +645,113 @@ events `stream` would (`response.events`), so that it reads alike whether stream
 ```scala
 val fake = PromptService.of[IO](request => IO.pure(PromptResponse("\"Hi\"")))
 ```
+
+### Workflows
+
+A [`Workflow`](core/src/main/scala/com/alecdorrington/iris/workflow/Workflow.scala) is a step from a value of one
+type to a value of another, with effects: a query, or any function of yours, made by `Workflow.of`. Workflows
+are put together into pipelines, which are workflows too, and run as one step is:
+
+```scala
+import com.alecdorrington.iris.query.*
+
+case class Outline(title: String, sections: List[String])
+
+val outline = prompt.query[Outline]
+  .withContext(Conversation().withInstructions("Outline an essay on the topic you are given."))
+  .withInput[String]
+  .value
+
+val draft = prompt.query[String]
+  .withContext(Conversation().withInstructions("Write the essay you are given the outline of."))
+  .withInput[Outline]
+  .value
+
+outline.andThen(draft).run("the tides") // IO[String]
+```
+
+A query is a workflow from a `PromptRequest` to a `QueryResponse`. Its `value` gives the value alone, its
+`withInput[A]` takes a value of your own type instead, said as one message of the user's (as JSON, where it
+is no text), and its `withContext` opens every request the same way: each input is said after the context's
+conversation, and takes its instructions and settings wherever it has none of its own.
+
+A workflow keeps nothing between runs and records nothing of what it did: a later step is handed the output of
+the one before it and nothing else, so each request above opens a conversation of its own, and the model
+writing the draft never sees what the outline was asked. A chat is the one step that passes its conversation
+on, which `withHistory` makes of a query: it takes the conversation so far beside the input, and gives the
+conversation gone on beside the value, for the next turn.
+
+```scala
+val chat = prompt.query[String]
+  .withContext(Conversation().withInstructions("You are a patient tutor."))
+  .withInput[String]
+  .withHistory
+
+for
+  (first, greeting) <- chat.run(Conversation() -> "Hello!")
+  (second, answer)  <- chat.run(first -> "What is a monad?")
+yield answer
+```
+
+| Method                              | Gives                                                                   |
+|-------------------------------------|-------------------------------------------------------------------------|
+| `map`, `contramap`                  | the workflow with its output, or its input, changed                     |
+| `andThen`                           | this workflow, then another on its output                               |
+| `flatMap`                           | this workflow, then one chosen from its output, on the same input       |
+| `zip`, `parZip`                     | this workflow and another on one input, in turn or at once              |
+| `each`, `parEach`                   | this workflow on every input of a list, in turn or at once              |
+| `eachStreamed`, `parEachStreamed`   | this workflow on every input of a stream, as each arrives               |
+| `Workflow.sequential`               | workflows of one type chained, each output the next one's input         |
+| `Workflow.parallel`                 | workflows on one input, at once                                         |
+| `Workflow.loop`                     | a workflow run again on its own state until it gives an output          |
+
+Those named `par` run at once and the others in turn; all keep their outputs in the order of their inputs.
+A stage may work on what an earlier one is still writing: where a query's value is a stream (see
+[Streaming](#streaming)), `eachStreamed` runs the next stage on each element as the model gives it, and
+`parEachStreamed` on several at once, while the rest are still to come:
+
+```scala
+val sections = prompt.query[Stream[IO, String]]
+  .withContext(Conversation().withInstructions("Name the sections of an essay on the topic you are given."))
+  .withInput[String]
+  .value
+
+val written = prompt.query[String]
+  .withContext(Conversation().withInstructions("Write the section of the essay you are given the name of."))
+  .withInput[String]
+  .value
+
+sections.andThen(written.parEachStreamed(4)).run("the tides") // IO[Stream[IO, String]]
+```
+
+Each element is a request of its own there, so bound what a pipeline may spend with a [budget](#budgets) on
+the prompt service its steps are made from, as [metering](#metering) and every other policy go on that layer
+too: a workflow has no middleware of its own.
+
+### Upgrading from 0.9
+
+The query and agent services are one step of a [workflow](#workflows) in 0.10, a `QueryWorkflow`, made as
+`prompt.query[A]` and set by its own methods where a service had a configuration and each request its own
+settings. The prompt and api layers are as they were.
+
+| 0.9                                                              | 0.10                                                             |
+|------------------------------------------------------------------|------------------------------------------------------------------|
+| `prompt.query.send[A](request)`                                  | `prompt.query[A].run(request)`                                   |
+| `prompt.agent(tools*).send[A](request)`                          | `prompt.query[A].withTools(tools*).run(request)`                 |
+| `QueryConfig(maxAttempts)`, `QueryRequest(prompt, maxAttempts)`  | `.withMaxAttempts(most)`                                         |
+| `QueryRequest(prompt, instructions = Some(words))`               | `.withSchemaPrompt(words)`                                       |
+| `AgentConfig(tools, maxIterations)`, `AgentRequest`'s own        | `.withTools(tools*)`, `.withMaxIterations(most)`                 |
+| `AgentResponse`, its `responses`                                 | `QueryResponse`, its `attempts`                                  |
+| `QueryService`, `AgentService` as a parameter's type             | `QueryWorkflow[F, PromptRequest, A]`, or `Workflow[F, A, B]`     |
+| `import com.alecdorrington.iris.agent.*`                         | `import com.alecdorrington.iris.query.*`                         |
+
+- A query's type is given where it is made, `prompt.query[A]`, not where it is run, so one query asks for one
+  type. Making one costs nothing, so make another for another type or other settings.
+- `AgentResponse.iterations`, the responses of each round apart, is gone: `QueryResponse.attempts` lists
+  every response in order, a round's attempts together.
+- `RunnableTool` is in `com.alecdorrington.iris.query`, and the package `agent` is gone.
+- `QueryError.Unreadable.responses` holds every response of every round of tools, as a value holding a stream
+  already gave them, where a value holding none failed with its last round's alone.
 
 ### Upgrading from 0.8
 

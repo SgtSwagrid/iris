@@ -5,7 +5,6 @@ import com.alecdorrington.example.{Colour, Person}
 import com.alecdorrington.iris.Fixtures.{
   askWhole, config, json, prompting, streamed, totals,
 }
-import com.alecdorrington.iris.agent.*
 import com.alecdorrington.iris.anthropic.*
 import com.alecdorrington.iris.api.*
 import com.alecdorrington.iris.gemini.*
@@ -95,7 +94,7 @@ class AskSuite extends FunSuite:
   private def asked[A : Schema]
     (
       client: PromptService[SyncIO],
-      attempts: Int = QueryConfig().maxAttempts,
+      attempts: Int = QueryWorkflow.maxAttempts,
     )
     : Either[Throwable, A] = client
     .askWhole[A](prompt, attempts = attempts)
@@ -638,7 +637,7 @@ class AskSuite extends FunSuite:
         own,
       )
 
-  test("an agent's last round allowed asks for its value, running no tool"):
+  test("a query's last round allowed asks for its value, running no tool"):
     val asked =
       for
         ran <- Ref.of[SyncIO, Int](0)
@@ -668,10 +667,11 @@ class AskSuite extends FunSuite:
         runs,
       )
     // Two rounds run the tool; the third asks again after each call, and a
-    // model that only ever calls one fails as one that cannot be read does.
+    // model that only ever calls one fails as one that cannot be read does,
+    // with every response of every round: two, then three attempts.
     assertEquals(
       asked.unsafeRunSync(),
-      (Some(("It asked for a tool, which cannot be run here.", 3)), 2),
+      (Some(("It asked for a tool, which cannot be run here.", 5)), 2),
     )
 
   /** A client of a provider answering every request with the body. */

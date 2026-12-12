@@ -344,7 +344,7 @@ final case class Conversation
 
   /**
     * Appends a message of the model's saying each value as its [[Content]] says
-    * it, as of a value [[QueryService.send]] gave, to go on from.
+    * it, as of a value a [[QueryWorkflow]] gave, to go on from.
     *
     * @param content
     *   The values, in reading order.

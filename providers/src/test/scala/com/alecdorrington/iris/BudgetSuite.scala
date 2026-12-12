@@ -3,10 +3,10 @@ package com.alecdorrington.iris
 import cats.effect.{Ref, SyncIO}
 import cats.syntax.all.*
 import com.alecdorrington.iris.Fixtures.{access, askWhole, config, model}
-import com.alecdorrington.iris.agent.*
 import com.alecdorrington.iris.anthropic.*
 import com.alecdorrington.iris.api.*
 import com.alecdorrington.iris.prompt.*
+import com.alecdorrington.iris.query.*
 import io.circe.Json
 import munit.FunSuite
 import sttp.client4.impl.cats.CatsMonadError
