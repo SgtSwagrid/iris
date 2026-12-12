@@ -47,14 +47,16 @@ from the one below, with a request, a response, a configuration and errors of it
   `Schema`, made by `prompt.query`.
 - `agent` (`AgentService`, `AgentRequest`, `AgentResponse`, `AgentConfig`): a value with tools run, made by
   `prompt.agent(tools*)`, beside the query over prompt, not above it (the user's choice, 2026-11-05). A query
-  (`PromptQueryService`) reads a type holding no stream once its response is whole (`ValueReader.whole`) and any
+  (`PromptQueryService`) reads a type holding no stream once its response is whole (`ValueReader.asked`) and any
   other as the model emits it (`Emitter`), its schema prompt added once per conversation (`ValueReader.opening`), and
   gives the conversation as the model saw it last (`QueryResponse.conversation`). A query always ends with a value
   (`value: A`): a response calling a tool is answered as an unreadable one is and asked again, never ended at (the
-  user: "it should be a retry"). The reading of a type holding no stream is shared, `PromptQueryService.read`, ending as its
-  `ValueReader.Outcomes` say: a query's at a value alone, an agent's round also at calls its `Toolbox` runs. An
-  agent (`PromptAgentService`) runs rounds over it (`PromptAgentService.rounds`): the tools run, the query sent again
-  going on from that conversation with their results, each round attempting afresh. A type holding a stream comes
+  user: "it should be a retry"). The reading of a type holding no stream is one loop for a query and an agent alike,
+  `ValueReader.asked`, a `Workflow.loop` over one exchange, judged by `ValueReader.verdict`: a value ends it, a
+  reply that cannot be read is corrected and asked again, and calls its `Runner` runs (an agent's `Toolbox`'s, in
+  any round but the last allowed; a query's none) have their results told in another round
+  (`ValueReader.onwards`), each round attempting afresh. Its state (`Asking`) is the request as last sent, the
+  responses of this round and the rounds done, and a failure carries its own round's responses. A type holding a stream comes
   through `emit`, for a query and an agent alike (`Emitter.read`, in core's CLAUDE.md), which runs its own rounds, an
   agent's tools among them.
 Every service has one abstract method: `send` for `query` and `agent`, and `stream` for `api` and `prompt`, whose
@@ -78,7 +80,7 @@ that cannot stream reads a response's SSE body at once, so it still answers a ty
 a time. A response whose events end before the provider says it did
 fails as `ApiError.Malformed` (`ProviderPromptService.gathered`), as does a prompt Gemini blocked. A query needs `Async`, as it reads an emitted value's responses in a fiber of its own
 (unscoped, by the user's choice: read to the last once the value is given, unless `QueryResponse.cancel`, which the
-user asked for, cancels that fiber); tests in `SyncIO` ask through `Fixtures.askWhole`, which is `PromptAgentService.rounds` over `ValueReader.whole`
+user asked for, cancels that fiber); tests in `SyncIO` ask through `Fixtures.askWhole`, which is `ValueReader.asked`
 over a prompt service's `send`. Each provider is one object implementing `Provider` (`Anthropic`, `OpenAi`,
 `Gemini`, sharing `JsonHttp`), whose `private[iris]` members tell `HttpApiService` and `ProviderPromptService` all they need to know of it: its paths,
 request bodies, credentials, the conversations it refuses, how its responses read, and how it counts tokens.
@@ -100,12 +102,11 @@ is made, and a request with none fails with `ApiError.Misconfigured`.
   never on an aggregate; running tools until the model answers is one loop, replacing the hand-written ones; a
   step's settings are named `withX`, and its output type is given where it is made. The steps still to come, in
   order, each a pull request:
-  1. The engine as one `Workflow.loop` with one judge (`ValueReader.verdict` extended with the tools), its state
-     the request as last sent, the attempts of this round and the rounds done, behind the services as they are,
-     so the suites check it unchanged. It replaces `ValueReader.whole`, `PromptAgentService.rounds` and
-     `ValueReader.Outcomes`. Two independent loops stacked, a read over a tool loop, were reviewed and rejected:
-     a correction after a round lost its `cacheAll`, correcting from the conversation with the reply left its
-     tool calls unanswered, and the cap on rounds became `maxIterations × maxAttempts`.
+  1. Done: the engine as one `Workflow.loop` (`ValueReader.asked`, above), which replaced `ValueReader.whole`,
+     `PromptAgentService.rounds` and `ValueReader.Outcomes` with every suite unchanged. Two independent loops
+     stacked, a read over a tool loop, were reviewed and rejected: a correction after a round lost its
+     `cacheAll`, correcting from the conversation with the reply left its tool calls unanswered, and the cap on
+     rounds became `maxIterations × maxAttempts`.
   2. `emit` and `done` as tools of that loop (eager: run as their call arrives; able to refuse, and to ask to
      end), so `Emitter` keeps no loop of its own, only its reading of elements. What differs by type is a reader:
      how it asks, the tools it adds, what a response with no call means, where the value comes from, and what
@@ -164,10 +165,10 @@ is made, and a request with none fails with `ApiError.Misconfigured`.
   checked: a `Budget` is what bounds the tool loop below by what it spends. Services themselves stay
   stateless. Iris runs a tool only where the host hands an agent one with its implementation (`RunnableTool`), which
   the user chose, as handing it over says it may run: the agent then runs any the model asks for alone (`Toolbox.runs`), tells
-  it their outputs and asks it to go on (`PromptAgentService.onwards`), each round's query with `maxAttempts` attempts of its
+  it their outputs and asks it to go on (`ValueReader.onwards`), each round with `maxAttempts` attempts of its
   own. The rounds are as many as the model asks for unless the agent's own `maxIterations` (`AgentConfig`, or
   `AgentRequest` for one) caps them, as the design gives every layer one: in the last round allowed, a call is asked
-  again, as a query asks again after any, so the value still comes (`PromptAgentService.rounds`), and a value
+  again, as a query asks again after any, so the value still comes (`ValueReader.attempt`), and a value
   given through `emit` fails (`Emitter.turned`). Uncapped is
   the default, as the user chose to bound a runaway loop by what it spends, through a metered prompt service, a
   count of rounds saying little of cost. A host running tools itself offers them in `PromptRequest.tools` and reads

@@ -10,7 +10,7 @@ what every module shares.
   `Completed` or `StopSequence` (`ValueReader.calledTools`), never under a refusal or the token limit. Never read one type differently from another, as
   0.2's `Answer` type class once did, nor give some types a different result: the user wants every ask
   uniform. The provider's own response is a `PromptResponse`, which a prompt's `send` and `warmCache` give. A query is built on
-  its prompt service alone, provider-agnostic, passing `ValueReader.whole` its `send` as a function: the schema is asked for in words closing the
+  its prompt service alone, provider-agnostic, passing `ValueReader.asked` its `send` as a function: the schema is asked for in words closing the
   last user message (never the system message, so a cached prefix is sent alike), not through a provider's
   native structured output. It stays after every breakpoint of the host's, so is never cached with the host's
   prefix (only within an ask, by a round's, above), by the user's choice on the

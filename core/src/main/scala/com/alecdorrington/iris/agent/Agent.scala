@@ -1,7 +1,7 @@
 package com.alecdorrington.iris
 package agent
 
-import cats.{Applicative, MonadThrow}
+import cats.Applicative
 import cats.effect.Async
 import cats.syntax.all.*
 import com.alecdorrington.iris.prompt.*
@@ -281,18 +281,15 @@ private[iris] final class PromptAgentService[F[_] : Async]
            )
            .map(PromptAgentService.emitted)
        else
-         PromptAgentService.rounds(
-           PromptQueryService.read[F, A, Option[A]](
-             prompt,
+         ValueReader
+           .asked(
+             prompt.send(_),
              A,
-             _,
+             PromptAgentService.offered(tools, request.query),
              config.maxAttempts,
-             _,
-           ),
-           tools,
-           request.query,
-           most,
-         ))
+             ValueReader.Runner(tools.runs, tools.ran(_), most),
+           )
+           .map(PromptAgentService.iterated(_, _)))
 
 private[iris] object PromptAgentService:
 
@@ -315,56 +312,26 @@ private[iris] object PromptAgentService:
   )
 
   /**
-    * Runs the rounds of an agent's request: a query sent, the tools it asks for
-    * run, and the query sent again, going on from it with their results, until
-    * the model gives its value. A call of a tool not in the box, or of any in
-    * the last round allowed, is asked again, as a query asks again after any.
-    * Each round after the first caches the whole conversation, so that the next
-    * reads the rounds before it from the cache and writes only its own. It
-    * needs no more than `MonadThrow`, so that tests may run it in `SyncIO`.
+    * An ask of a type holding no stream as an agent gives it: each round a
+    * query of its own, the last alone holding the value.
     */
-  def rounds[F[_] : MonadThrow, A]
-    (
-      send: (
-        QueryRequest[A],
-        ValueReader.Outcomes[A, Option[A]],
-      ) => F[QueryResponse[F, Option[A]]],
-      tools: Toolbox[F],
-      asked: QueryRequest[A],
-      maxIterations: Option[Int],
-    )
-    : F[AgentResponse[F, A]] =
-    def round
-      (
-        request: QueryRequest[A],
-        done: Vector[QueryResponse[F, Any]],
-      )
-      : F[AgentResponse[F, A]] =
-      val last = maxIterations.contains(done.size + 1)
-      send(
-        request,
-        ValueReader.Outcomes(
-          Some(_),
-          calls => Option.when(!last && tools.runs(calls))(None),
+  def iterated[F[_] : Applicative, A]
+    (value: A, rounds: List[Emitter.Round])
+    : AgentResponse[F, A] = AgentResponse(
+    value,
+    rounds
+      .zipWithIndex
+      .map((round, index) =>
+        QueryResponse[F, Any](
+          Option.when(index == rounds.size - 1)(value),
+          round.responses.pure[F],
+          Applicative[F].unit,
+          round.conversation.pure[F],
         ),
-      ).flatMap: response =>
-        val rounds = done :+ response
-        response.value match
-          case Some(value) => AgentResponse(
-              value,
-              rounds.toList.pure[F],
-              response.cancel,
-            ).pure[F]
-          case None => (
-              response.attempts.map(_.last.toolCalls).flatMap(tools.ran),
-              response.conversation,
-            ).flatMapN((results, conversation) =>
-              round(
-                onwards(request, conversation, results),
-                rounds,
-              ),
-            )
-    round(offered(tools, asked), Vector.empty)
+      )
+      .pure[F],
+    Applicative[F].unit,
+  )
 
   /** The query offering the box's tools, beside those it offers already. */
   def offered[F[_], A]
@@ -374,20 +341,4 @@ private[iris] object PromptAgentService:
     )
     : QueryRequest[A] = asked.copy(prompt =
     asked.prompt.copy(tools = tools.offered(asked.prompt.tools)),
-  )
-
-  /** The query going on from a conversation with the tools' results. */
-  def onwards[A]
-    (
-      request: QueryRequest[A],
-      conversation: Conversation,
-      results: List[MessagePart.ToolResult],
-    )
-    : QueryRequest[A] = request.copy(prompt =
-    request
-      .prompt
-      .copy(
-        conversation = conversation.toolSays(results*),
-        cacheAll = true,
-      ),
   )
