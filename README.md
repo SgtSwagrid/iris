@@ -634,6 +634,62 @@ events `stream` would (`response.events`), so that it reads alike whether stream
 val fake = PromptService.of[IO](request => IO.pure(PromptResponse("\"Hi\"")))
 ```
 
+### Workflows
+
+A [`Workflow`](core/src/main/scala/com/alecdorrington/iris/workflow/Workflow.scala) is a step from a value of one
+type to a value of another, with effects: a request to a model, a tool, or any function of yours, each made by
+`Workflow.of`. Workflows are put together into pipelines, which are workflows too, and run as one step is:
+
+```scala
+import com.alecdorrington.iris.workflow.*
+
+case class Outline(title: String, sections: List[String])
+
+val outline = Workflow.of[IO, String, Outline](topic =>
+  prompt.query.send[Outline](s"Outline an essay on $topic.").map(_.value))
+
+val draft = Workflow.of[IO, Outline, String](outline =>
+  prompt.query.send[String](Conversation.userSays("Write the essay this outlines.", outline)).map(_.value))
+
+outline.andThen(draft).run("the tides") // IO[String]
+```
+
+A workflow keeps nothing between runs and records nothing of what it did: a later step is handed the output of
+the one before it and nothing else, so each request above opens a conversation of its own, and the model
+writing the draft never sees what the outline was asked. `run` takes whatever converts to its input, as `send`
+does, so a workflow of a `PromptRequest` runs on text or a conversation too.
+
+| Method                              | Gives                                                                   |
+|-------------------------------------|-------------------------------------------------------------------------|
+| `map`, `contramap`                  | the workflow with its output, or its input, changed                     |
+| `andThen`                           | this workflow, then another on its output                               |
+| `flatMap`                           | this workflow, then one chosen from its output, on the same input       |
+| `zip`, `parZip`                     | this workflow and another on one input, in turn or at once              |
+| `each`, `parEach`                   | this workflow on every input of a list, in turn or at once              |
+| `eachStreamed`, `parEachStreamed`   | this workflow on every input of a stream, as each arrives               |
+| `Workflow.sequential`               | workflows of one type chained, each output the next one's input         |
+| `Workflow.parallel`                 | workflows on one input, at once                                         |
+| `Workflow.loop`                     | a workflow run again on its own state until it gives an output          |
+
+Those named `par` run at once and the others in turn; all keep their outputs in the order of their inputs.
+A stage may work on what an earlier one is still writing: where a query's value is a stream (see
+[Streaming](#streaming)), `eachStreamed` runs the next stage on each element as the model gives it, and
+`parEachStreamed` on several at once, while the rest are still to come:
+
+```scala
+val sections = Workflow.of[IO, String, Stream[IO, String]](topic =>
+  prompt.query.send[Stream[IO, String]](s"Name the sections of an essay on $topic.").map(_.value))
+
+val written = Workflow.of[IO, String, String](section =>
+  prompt.query.send[String](s"Write the section named $section.").map(_.value))
+
+sections.andThen(written.parEachStreamed(4)).run("the tides") // IO[Stream[IO, String]]
+```
+
+Each element is a request of its own there, so bound what a pipeline may spend with a [budget](#budgets) on
+the prompt service its steps are made from, as [metering](#metering) and every other policy go on that layer
+too: a workflow has no middleware of its own.
+
 ### Upgrading from 0.8
 
 A value holding an fs2 `Stream` is given through tools in 0.9, where it was read from one response's JSON as

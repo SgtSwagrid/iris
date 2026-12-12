@@ -16,8 +16,8 @@ adapters for Anthropic, OpenAI and Google Gemini, built on Cats Effect, sttp and
 
 It is six modules under `com.alecdorrington.iris`, each an artifact cross-built for the JVM and Scala.js, all of one
 version (the user's design, 2026-11-04, written up at https://claude.ai/artifact/NPwB9TdKkKwjNzpgVJ57Bb):
-- `core/` (`iris-core`): the `prompt`, `query` and `agent` layers, conversations, `Usage`, `Usd`, `Rates` and schemas.
-  No sttp, no models, no platform-specific code.
+- `core/` (`iris-core`): the `prompt`, `query` and `agent` layers, workflows, conversations, `Usage`, `Usd`, `Rates`
+  and schemas. No sttp, no models, no platform-specific code.
 - `providers/http/` (`iris-http`): the `api` layer, what every provider shares over HTTP, `Platform`, and the
   `Provider` and `ProviderModel` traits.
 - `providers/anthropic/`, `providers/openai/`, `providers/gemini/` (`iris-anthropic`, `iris-openai`, `iris-gemini`):
@@ -90,6 +90,40 @@ taking a lookup let the key be read from the real environment while the provider
 (found in Themis's port, 2026-11-05). A key not configured is read from the provider's variable when its `ApiService`
 is made, and a request with none fails with `ApiError.Misconfigured`.
 
+- A `Workflow[F, A, B]` (`com.alecdorrington.iris.workflow`, in core) is a function from an `A` to an `F[B]` with
+  methods to put several together (`map`, `contramap`, `andThen`, `flatMap`, `zip`/`parZip`, `each`/`parEach`,
+  `eachStreamed`/`parEachStreamed`, `Workflow.of`, `sequential`, `parallel`, `loop`): the first step of the user's
+  design of 2026-12-12, by which the `query` and `agent` services become workflows. What the user decided, to hold
+  every later step to: a workflow records nothing, and a step hands the next its output alone, never its
+  history, a chat being a layer on top that passes the conversation on; `api` and `prompt` stay services; a tool
+  is a non-model process, never made from a workflow; a typed read with its retries belongs on one model call,
+  never on an aggregate; running tools until the model answers is one loop, replacing the hand-written ones; a
+  step's settings are named `withX`, and its output type is given where it is made. The steps still to come, in
+  order, each a pull request:
+  1. The engine as one `Workflow.loop` with one judge (`ValueReader.verdict` extended with the tools), its state
+     the request as last sent, the attempts of this round and the rounds done, behind the services as they are,
+     so the suites check it unchanged. It replaces `ValueReader.whole`, `PromptAgentService.rounds` and
+     `ValueReader.Outcomes`. Two independent loops stacked, a read over a tool loop, were reviewed and rejected:
+     a correction after a round lost its `cacheAll`, correcting from the conversation with the reply left its
+     tool calls unanswered, and the cap on rounds became `maxIterations × maxAttempts`.
+  2. `emit` and `done` as tools of that loop (eager: run as their call arrives; able to refuse, and to ask to
+     end), so `Emitter` keeps no loop of its own, only its reading of elements. What differs by type is a reader:
+     how it asks, the tools it adds, what a response with no call means, where the value comes from, and what
+     calls mean with no round left (asked again for a type holding no stream, a failure for one holding one).
+  3. `prompt.query[B]`, a `QueryWorkflow[F, B]` from a `PromptRequest` to a `QueryResponse[F, B]`, with
+     `withTools`, `withMaxAttempts`, `withMaxIterations`, `withSchemaPrompt`, `withInput[A]`, `withContext(opening)`,
+     `withHistory` and `value`, beside the services; then the services, their requests, configs and
+     `AgentResponse` removed, and every suite, README and `CLAUDE.md` ported (0.10.0).
+  4. `Action` (`Call`, `Sequential`, `Parallel`), an aggregate of tool calls run with no request between, a
+     later call using an earlier one's output, given as one ordinary `RunnableTool` (`Action.tool`).
+  5. `WorkflowDefinition` (`Query`, `Sequential`, `Parallel`, `Each`, `Repeated`), a workflow as data with a
+     `Schema`, which a model may write: checked once (tool names, worst-case steps) through `Schema.emap`, so the
+     query's own loop asks again, then run by `flatMap`. How text becomes a list for `Each`, how outputs join,
+     and what stops `Repeated` are not designed yet.
+  Not yet decided by the user: whether a step's result keeps every response (recommended, so totals stay); how a
+  later action names an earlier output (proposed: `as`, then `"$name"` in a string argument); whether
+  `withContext` is the fixed opening (assumed); one rule for a call of a tool nobody runs, which a type holding
+  no stream asks again after and one holding a stream answers as unknown.
 - Names are plain and of one sense (the user's 0.5.0 naming pass): never a name as readily taken for a verb as for
   what it names, as `Reply` and `Answer` were (`PromptRequest`, with its prefix, reads only as a thing), nor "assistant" (a message's owners are the user, the model and the tools, each provider naming them as
   its API does). Public types take their layer's name (`ApiService`, `PromptRequest`, `QueryResponse`, `AgentConfig`;

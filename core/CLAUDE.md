@@ -1,7 +1,7 @@
 # CLAUDE.md
 
-Iris's core (`iris-core`): the `prompt`, `query` and `agent` layers, conversations, usage, money and schemas, with no
-provider, no HTTP and no code of one platform's. The repository's [CLAUDE.md](../CLAUDE.md) describes the whole, and
+Iris's core (`iris-core`): the `prompt`, `query` and `agent` layers, workflows, conversations, usage, money and
+schemas, with no provider, no HTTP and no code of one platform's. The repository's [CLAUDE.md](../CLAUDE.md) describes the whole, and
 what every module shares.
 
 - `QueryService.send[A : Schema]` reads every type one way, `String` included, and always gives a
@@ -179,3 +179,12 @@ what every module shares.
   where they were written), so measure before relying on them, Gemini's `anyOf` items above all. A value that is itself a stream is given before
   any request, so its request's failure reaches its stream, not `send`. The encoder of a stream still throws (a
   stream cannot be said without being run), and `F` must be the client's (the cast is unchecked).
+- A `Workflow[F, A, B]` (`workflow/Workflow.scala`) is a trait of one abstract method, `run`, so a lambda is one,
+  as a `PromptService` is. Its input is contravariant and its output invariant, as `F` has no variance for a
+  covariant output to pass through. `run` takes `into[A]`, which converts at the call site for a type parameter
+  as for a named type (`WorkflowSuite` runs a workflow of a `PromptRequest` on text). Every combinator is one
+  line over `F`, delegating to cats or fs2 (`traverse`, `parTraverse`, `tailRecM`, `evalMap`, `parEvalMap`), and
+  is a method: there are no cats instances and no symbolic aliases, by the choice that each has one spelling,
+  and no combinator for what the prompt layer already does (metering, budgets, sending again). A `par` prefix
+  always means at once. `sequential` folds over `stages.toList`: cats' `foldLeftM` over the `Seq` a spliced
+  list arrives as took 11 seconds for 100,000 stages, and takes none over a `List`.
