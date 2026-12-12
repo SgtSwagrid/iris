@@ -476,6 +476,20 @@ and the streams go on in the next. `done` is not taken in a response that also a
 the value goes on. A failing `run` ends its streams with its error. Taking only some of a stream's elements
 does not stop the model writing the rest, nor the tools it asks for running: `answer.cancel` does.
 
+Every call the model asks for costs a request to tell it the result, so a chain of calls costs one each.
+`Action.tool` gives tools as one more tool, `actions`, through which the model asks for several of their calls
+together: a `Call` of one tool, a `Sequential` of actions run in turn, or a `Parallel` of actions run at once,
+nested as it likes. Iris runs them with no request between, and tells the model every result together, in the
+shape of what it asked for. A call may name its result with `as`, and a later call use it: a string in its
+arguments that is `$` and that name is replaced by the result, once the call naming it has run.
+
+```scala
+prompt.query[Review].withTools(dictionary, thesaurus, Action.tool(dictionary, thesaurus)).run(conversation)
+```
+
+An action naming a tool it was not given, or giving two results one name, is told to the model with nothing
+run. Offer `actions` beside the tools themselves, as above, or alone.
+
 Each round sends the whole conversation again, the rounds before it included, so each request after a round
 closes with a `MessagePart.CacheBreakpoint` of the query's own: it reads every earlier round from the cache
 and writes only its own, where the provider caches only what it is told to (Anthropic). The newest end alone

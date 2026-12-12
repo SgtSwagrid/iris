@@ -80,6 +80,9 @@ private[iris] final case class Toolbox[F[_]](tools: List[RunnableTool[F]]):
   /** The tools offered, these beside those offered already. */
   def offered(others: List[Tool]): List[Tool] = others ++ tools.map(_.tool)
 
+  /** The names of the tools in this box. */
+  def names: Set[String] = tools.map(_.tool.name).toSet
+
   /** Whether the calls are some, and every one of a tool in this box. */
   def runs(calls: List[MessagePart.ToolCall]): Boolean = calls.nonEmpty &&
     calls.forall(call => tools.exists(_.tool.name == call.tool))

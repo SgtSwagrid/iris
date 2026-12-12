@@ -129,15 +129,26 @@ is made, and a request with none fails with `ApiError.Misconfigured`.
   3. Done: `emit` and `done` as tools of that loop, answered as their calls arrive, so `Emitter` keeps no loop
      of its own, only its reading of elements, as the loop's `Reader` (above). One test changed: a failure
      after rounds of tools carries every round's responses.
-  4. `Action` (`Call`, `Sequential`, `Parallel`), an aggregate of tool calls run with no request between, a
-     later call using an earlier one's output, given as one ordinary `RunnableTool` (`Action.tool`).
+  4. Done: `Action` (`Call`, `Sequential`, `Parallel`, in `query/Action.scala`), an aggregate of tool calls
+     run with no request between, given as one ordinary `RunnableTool` named `actions` (`Action.tool(tools*)`),
+     so the loop has no special case for it, and it runs through `Toolbox.run` as every call does. Its results
+     are one output in the action's shape, a call's a JSON string and a group's an array. A call names its
+     result with `as`, and a later call's string argument that is `$` and a name given by then is replaced by
+     that result (the proposal the user saw, never confirmed); any other string is passed as written, a name
+     nobody gave included, as a tool may rightly be told `$5`, so a misspelt name is not caught. One pure check
+     before anything runs refuses an unknown tool or a name given twice. Its arguments' schema is written by
+     hand as JSON, not derived, as each `Call`'s `arguments` are its own tool's raw `parameters`: one `Call`
+     case per tool in an `anyOf`, tagged as Iris tags every case, with each tool's `$defs` hoisted under
+     `tool.Name` and its `$ref`s rewritten, as two tools may each define a type of one name. Unverified
+     against a live model, Gemini's reading of a nested `anyOf` and of a tool taking nothing (an empty
+     `arguments` schema) above all.
   5. `WorkflowDefinition` (`Query`, `Sequential`, `Parallel`, `Each`, `Repeated`), a workflow as data with a
      `Schema`, which a model may write: checked once (tool names, worst-case steps) through `Schema.emap`, so the
      query's own loop asks again, then run by `flatMap`. How text becomes a list for `Each`, how outputs join,
      and what stops `Repeated` are not designed yet.
   Not yet decided by the user: whether a step's result keeps every response (it does, as `QueryResponse`, so
-  totals stay); how a later action names an earlier output (proposed: `as`, then `"$name"` in a string
-  argument); whether `withContext` is the fixed opening (built so), and whether `withHistory` should say the
+  totals stay); how a later action names an earlier output (built as proposed: `as`, then `"$name"` in a
+  string argument); whether `withContext` is the fixed opening (built so), and whether `withHistory` should say the
   history after the context's messages rather than in their place; whether anything should group a query's
   responses by round, as `iterations` did; one rule for a call of a tool nobody runs, which a type holding
   no stream asks again after and one holding a stream answers as unknown, each now one line of its reader's
