@@ -2,100 +2,15 @@ package com.alecdorrington.iris
 package query
 
 import cats.{Functor, MonadThrow}
-import cats.effect.Async
 import cats.syntax.all.*
 import com.alecdorrington.iris.prompt.*
 import com.alecdorrington.iris.workflow.Workflow
 import io.circe.{Decoder, Json}
 import io.circe.parser.parse
-import scala.Conversion.into
-import scala.compiletime.summonInline
 import scala.util.matching.Regex
 
 /**
-  * A request for a value of a type, read from what the model writes: asked in
-  * words for JSON of the type's [[Schema]], and asked again while what it
-  * writes cannot be read.
-  *
-  * @tparam A
-  *   The type of the value.
-  *
-  * @param prompt
-  *   The prompt each attempt sends.
-  *
-  * @param maxAttempts
-  *   The most prompts to send for the value, the first included, or `None` for
-  *   the service's [[QueryConfig.maxAttempts]].
-  *
-  * @param instructions
-  *   The words telling the model what form its response must take, closing the
-  *   user's last message, or `None` for Iris's own: asking for JSON of the
-  *   schema, or for a type holding a stream, to give it through `emit`.
-  */
-final case class QueryRequest[A]
-  (
-    prompt: PromptRequest,
-    maxAttempts: Option[Int] = None,
-    instructions: Option[String] = None,
-  )
-
-object QueryRequest:
-
-  /**
-    * A query of a prompt.
-    *
-    * @tparam A
-    *   The type of the value.
-    *
-    * @return
-    *   The conversion of a prompt to a query of it.
-    */
-  given fromPrompt[A]: Conversion[PromptRequest, QueryRequest[A]] =
-    QueryRequest(_)
-
-  /**
-    * A query of a conversation.
-    *
-    * @tparam A
-    *   The type of the value.
-    *
-    * @return
-    *   The conversion of a conversation to a query of it.
-    */
-  given fromConversation[A]: Conversion[Conversation, QueryRequest[A]] =
-    conversation => QueryRequest(PromptRequest(conversation))
-
-  /**
-    * A query of one message of the user's, saying a value as its [[Content]]
-    * says it, as JSON where it has a schema.
-    *
-    * @tparam A
-    *   The type of the value asked for.
-    *
-    * @tparam B
-    *   The type of the value said.
-    *
-    * @return
-    *   The conversion of a value to a query of it.
-    */
-  inline given fromContent[A, B]: Conversion[B, QueryRequest[A]] =
-    said(summonInline[Content[B]])
-
-  private def said[A, B](content: Content[B]): Conversion[B, QueryRequest[A]] =
-    value => QueryRequest(PromptRequest.said(content)(value))
-
-/**
-  * The settings every [[QueryRequest]] to a service takes, unless it sets its
-  * own.
-  *
-  * @param maxAttempts
-  *   The most prompts to send for a value, the first included: asking again
-  *   after a response that cannot be read, told why.
-  */
-final case class QueryConfig(maxAttempts: Int = 3)
-
-/**
-  * A value of a type as a [[QueryService]] gives it, read from what the model
+  * A value of a type as a [[QueryWorkflow]] gives it, read from what the model
   * wrote, alike for every type: the value, as soon as everything in it but its
   * streams is read, and every prompt the query took, once the last ends.
   *
@@ -106,8 +21,8 @@ final case class QueryConfig(maxAttempts: Int = 3)
   *   The type of the value.
   *
   * @param value
-  *   The value read from the last response. A response asking for a tool is
-  *   asked again, as one that cannot be read is, as a query runs none. Each
+  *   The value read from the last response. A response asking for a tool the
+  *   query does not run is asked again, as one that cannot be read is. Each
   *   `fs2.Stream` within it delivers its elements as the model gives them, each
   *   time it is read, from the first, and ends when the model says it is done,
   *   or else when the value's last response does.
@@ -202,131 +117,6 @@ enum QueryError(message: String) extends Exception(message):
       responses.lastOption.fold(StopReason.Unknown)(_.stopReason)
 
 /**
-  * A value of any type with a [[Schema]], `String` included, read from what the
-  * model writes, alike for every type: the model is told the type's JSON
-  * Schema, closing the conversation's last message of the user's, once, and
-  * what it writes is read as JSON conforming to it. A response that cannot be
-  * read is followed by why, and the model asked again, until one can be or the
-  * attempts run out, but not where asking again could not help: a response cut
-  * off at the token limit, stopped for a reason of the provider's, such as a
-  * refusal, or saying nothing. A response asking for a tool is asked again too.
-  * A value holding an `fs2.Stream` is given a piece at a time instead, through
-  * two tools of Iris's own, `emit` and `done`: the value as soon as all of it
-  * but its streams is given, and each stream's elements as the model emits
-  * them. A service is made from the prompt service it sends through, as
-  * `prompt.query`.
-  *
-  * {{{
-  * case class Person(name: String, age: Int)
-  *
-  * prompt.query.send[Person]("Invent a person.").map(_.value)
-  * }}}
-  *
-  * @tparam F
-  *   The effect type.
-  */
-trait QueryService[F[_]]:
-
-  /**
-    * Asks for a value of a type.
-    *
-    * @tparam A
-    *   The type of the value.
-    *
-    * @param request
-    *   The request: a query, a prompt, a conversation, or what the user says.
-    *
-    * @return
-    *   An effect producing the value, once all of it but its streams is read,
-    *   with every response it took.
-    */
-  def send[A : Schema](request: into[QueryRequest[A]]): F[QueryResponse[F, A]]
-
-object QueryService:
-
-  /**
-    * Creates a service sending through a prompt service.
-    *
-    * @tparam F
-    *   The effect type.
-    *
-    * @param prompt
-    *   The prompt service to send through.
-    *
-    * @param config
-    *   The settings every request takes, unless it sets its own.
-    *
-    * @return
-    *   A service asking for values through the prompt service.
-    */
-  def apply[F[_] : Async]
-    (
-      prompt: PromptService[F],
-      config: QueryConfig = QueryConfig(),
-    )
-    : QueryService[F] = PromptQueryService(prompt, config)
-
-extension [F[_] : Async](prompt: PromptService[F])
-
-  /**
-    * Asks for values through this prompt service, with the default settings.
-    *
-    * @return
-    *   A service asking for values through this one.
-    */
-  def query: QueryService[F] = QueryService(prompt)
-
-  /**
-    * Asks for values through this prompt service.
-    *
-    * @param config
-    *   The settings every request takes, unless it sets its own.
-    *
-    * @return
-    *   A service asking for values through this one.
-    */
-  def query(config: QueryConfig): QueryService[F] = QueryService(prompt, config)
-
-/**
-  * A [[QueryService]]: a type holding a stream is read as the model emits it,
-  * by [[Emitter]], and any other from a whole response.
-  */
-private[iris] final class PromptQueryService[F[_] : Async]
-  (
-    prompt: PromptService[F],
-    config: QueryConfig,
-  )
-  extends QueryService[F]:
-
-  override def send[A : Schema as A]
-    (request: into[QueryRequest[A]])
-    : F[QueryResponse[F, A]] =
-    if A.gradual then
-      Emitter
-        .read(
-          prompt,
-          A,
-          request,
-          Nil,
-          Emitter.unknown(_).pure[F],
-          config.maxAttempts,
-          None,
-        )
-        .map(_.response)
-    else
-      ValueReader
-        .asked(
-          prompt.send(_),
-          A,
-          request,
-          config.maxAttempts,
-          ValueReader.Runner.none,
-        )
-        .map((value, rounds) =>
-          Emitter.Reading(value, rounds.pure[F], Async[F].unit).response,
-        )
-
-/**
   * The reading of a value from what the model writes, one way for every type:
   * the model is told the type's JSON Schema, and what it writes read as JSON
   * conforming to it, or answered with why it could not be and asked again.
@@ -349,8 +139,9 @@ private[iris] object ValueReader:
     * The conversation to send first: closing the user's last message with the
     * prompt, or else, after the model's or the tools', adding it in a message
     * of its own, so that the model answers afresh. One holding the prompt
-    * already, as one an agent goes on with does, is sent as it is, as is one no
-    * provider would answer, so that the provider refuses it before any request.
+    * already, as one a query goes on with after a round does, is sent as it is,
+    * as is one no provider would answer, so that the provider refuses it before
+    * any request.
     */
   def opening
     (
@@ -387,12 +178,6 @@ private[iris] object ValueReader:
       ran: List[MessagePart.ToolCall] => F[List[MessagePart.ToolResult]],
       maxIterations: Option[Int],
     )
-
-  object Runner:
-
-    /** No tools, so that every call is asked again after. */
-    def none[F[_] : MonadThrow]: Runner[F] =
-      Runner(_ => false, _ => List.empty.pure[F], None)
 
   /**
     * What follows a response: its end, calls to run, another attempt, or why
@@ -453,45 +238,35 @@ private[iris] object ValueReader:
 
   /**
     * Asks for a value of a type holding no stream, once each response is whole:
-    * one loop, for a query as for an agent, which asks again while a response
-    * cannot be read, `maxAttempts` times a round unless the request says
-    * otherwise, and after the tools `runner` runs, round after round. Gives the
-    * value with every round, oldest first; a failure carries its own round's
+    * one loop, with tools run or not, which asks again while a response cannot
+    * be read, `maxAttempts` times a round, and after the tools `runner` runs,
+    * round after round. The model is told the form its response must take by
+    * `schemaPrompt`, or Iris's own words where there is none. Gives the value
+    * with every round, oldest first; a failure carries its own round's
     * responses.
     */
   def asked[F[_] : MonadThrow, A]
     (
       send: PromptRequest => F[PromptResponse],
       schema: Schema[A],
-      request: QueryRequest[A],
+      request: PromptRequest,
+      schemaPrompt: Option[String],
       maxAttempts: Int,
       runner: Runner[F],
     )
-    : F[(A, List[Emitter.Round])] =
-    val attempts = request.maxAttempts.getOrElse(maxAttempts)
-    counted(attempts).liftTo[F] *>
-      Workflow
-        .loop(Workflow.of(attempt(send, schema, attempts, runner)))
-        .run(Asking(
-          opened(schema, request),
-          Vector.empty,
-          Vector.empty,
-        ))
-
-  /** The request an ask sends first, told the form its response must take. */
-  private def opened[A]
-    (
-      schema: Schema[A],
-      request: QueryRequest[A],
-    )
-    : PromptRequest = request
-    .prompt
-    .copy(conversation =
-      opening(
-        request.prompt.conversation,
-        request.instructions.getOrElse(schemaPrompt(schema)),
-      ),
-    )
+    : F[(A, List[Emitter.Round])] = counted(maxAttempts).liftTo[F] *>
+    Workflow
+      .loop(Workflow.of(attempt(send, schema, maxAttempts, runner)))
+      .run(Asking(
+        request.copy(conversation =
+          opening(
+            request.conversation,
+            schemaPrompt.getOrElse(ValueReader.schemaPrompt(schema)),
+          ),
+        ),
+        Vector.empty,
+        Vector.empty,
+      ))
 
   /** Sends an ask's next request, and goes on as its response says. */
   private def attempt[F[_] : MonadThrow, A]

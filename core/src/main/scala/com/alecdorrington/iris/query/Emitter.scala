@@ -512,32 +512,30 @@ private[iris] object Emitter:
     (
       prompt: PromptService[F],
       schema: Schema[A],
-      request: QueryRequest[A],
+      request: PromptRequest,
+      schemaPrompt: Option[String],
       tools: List[Tool],
       run: MessagePart.ToolCall => F[MessagePart.ToolResult],
       maxAttempts: Int,
       maxIterations: Option[Int],
     )
     : F[Reading[F, A]] =
-    val attempts = request.maxAttempts.getOrElse(maxAttempts)
-    val offered  = tools ++ Emitter.tools(schema)
-    val asked    = request
-      .prompt
-      .copy(
-        conversation = ValueReader.opening(
-          request.prompt.conversation,
-          request.instructions.getOrElse(Emitter.prompt(schema)),
-        ),
-        tools = offered,
-      )
-    (ValueReader.counted(attempts) *> unclaimed(request.prompt.tools, offered))
+    val offered = tools ++ Emitter.tools(schema)
+    val asked   = request.copy(
+      conversation = ValueReader.opening(
+        request.conversation,
+        schemaPrompt.getOrElse(Emitter.prompt(schema)),
+      ),
+      tools = offered,
+    )
+    (ValueReader.counted(maxAttempts) *> unclaimed(request.tools, offered))
       .liftTo[F] *> (Emissions[F], Deferred[F, Either[Throwable, List[Round]]])
         .mapN(Emitter(
           prompt,
           schema,
           asked,
           run,
-          attempts,
+          maxAttempts,
           maxIterations,
           _,
           _,

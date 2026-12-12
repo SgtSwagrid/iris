@@ -1,10 +1,10 @@
 # CLAUDE.md
 
-Iris's core (`iris-core`): the `prompt`, `query` and `agent` layers, workflows, conversations, usage, money and
+Iris's core (`iris-core`): the `prompt` layer, queries, workflows, conversations, usage, money and
 schemas, with no provider, no HTTP and no code of one platform's. The repository's [CLAUDE.md](../CLAUDE.md) describes the whole, and
 what every module shares.
 
-- `QueryService.send[A : Schema]` reads every type one way, `String` included, and always gives a
+- A query, `prompt.query[A : Schema]` (a `QueryWorkflow`), reads every type one way, `String` included, and always gives a
   `QueryResponse[F, A]`: its `value`, an `A` (a response calling a tool is asked again, as an unreadable one is),
   and `attempts`, every response the query took, the last the one the value was read from. Tool calls count only under `ToolCall`,
   `Completed` or `StopSequence` (`ValueReader.calledTools`), never under a refusal or the token limit. Never read one type differently from another, as
@@ -152,7 +152,7 @@ what every module shares.
   element is decoded when its call arrives, by the decoder a whole reply's
   would be, and one that cannot be read is told back (`Emitter.refused`, with its index, those before it in the
   call taken), the reply's later emits refused unread (`Emitter.skipped`) so that elements keep their order,
-  up to `maxAttempts` refusals in a row, a query's as an agent's. A response calling no tool before anything is
+  up to `maxAttempts` refusals in a row, with tools run or not. A response calling no tool before anything is
   taken is asked again, told to use `emit` (`ValueReader.corrected`), its attempts within one round; once
   elements have come, it ends the value, as the model stopping does. JSON written as text is no longer read for
   such a type, nor is there an empty-array special case: an empty stream is `done` alone. A response cut off or

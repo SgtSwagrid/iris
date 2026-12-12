@@ -3,7 +3,6 @@ package com.alecdorrington.iris
 import cats.Id
 import cats.effect.Sync
 import cats.syntax.all.*
-import com.alecdorrington.iris.agent.*
 import com.alecdorrington.iris.anthropic.*
 import com.alecdorrington.iris.api.*
 import com.alecdorrington.iris.openai.OpenAi
@@ -205,15 +204,15 @@ object Fixtures:
   extension [F[_] : Sync](prompt: PromptService[F])
 
     /**
-      * Asks as a query or an agent asks for a type holding no stream, through
-      * `send` alone, so that an effect that cannot run fibers, as `SyncIO`,
-      * may: the value, and every response the ask took.
+      * Asks as a query asks for a type holding no stream, tools run or not,
+      * through `send` alone, so that an effect that cannot run fibers, as
+      * `SyncIO`, may: the value, and every response the ask took.
       */
     def askWhole[A : Schema]
       (
         conversation: Conversation,
         offered: List[Tool] = Nil,
-        attempts: Int = QueryConfig().maxAttempts,
+        attempts: Int = QueryWorkflow.maxAttempts,
         tools: List[RunnableTool[F]] = Nil,
         rounds: Option[Int] = None,
       )
@@ -223,10 +222,11 @@ object Fixtures:
         .asked[F, A](
           prompt.send(_),
           Schema[A],
-          PromptAgentService.offered(
-            box,
-            QueryRequest(PromptRequest(conversation, tools = offered)),
+          PromptRequest(
+            conversation,
+            tools = box.offered(offered),
           ),
+          None,
           attempts,
           ValueReader.Runner(box.runs, box.ran(_), rounds),
         )

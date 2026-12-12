@@ -620,7 +620,7 @@ data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"outpu
       ),
     )()((services, times) =>
       for
-        result <- services.prompt.query.send[List[Int]](conversation).attempt
+        result <- services.prompt.query[List[Int]].run(conversation).attempt
         times  <- times
       yield
         assert(

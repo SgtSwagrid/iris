@@ -15,8 +15,8 @@ import scala.util.NotGiven
 /**
   * How a type's values travel to and from the model as JSON: how a value is
   * written, how one is read back, and the [JSON
-  * Schema](https://json-schema.org) the model is told they conform to.
-  * [[QueryService.send]] asks for a type with one, and [[Content]] says one.
+  * Schema](https://json-schema.org) the model is told they conform to. A
+  * [[QueryWorkflow]] asks for a type with one, and [[Content]] says one.
   *
   * Strings, numbers, Booleans, options, lists, vectors, sequences, sets, maps
   * keyed by strings, tuples, eithers, unions and literal types have one, and so
@@ -44,12 +44,12 @@ import scala.util.NotGiven
   * `{"Int":1}`, which a value's class must tell, but for a union of literal
   * types alone, which is one of their values. A tuple is an array of its
   * elements, and an fs2 `Stream` a handle, a string of `$` and a name the model
-  * chooses, as `"$words"`: [[QueryService.send]] delivers its values as the
-  * model gives them under that name, apart from the value holding it, so its
-  * schema is the handle's alone, and it cannot be said as JSON. A recursive
-  * type refers to itself through definitions in the schema, each type told
-  * apart by its full name and type arguments, so that `Tree[Int]` and
-  * `Tree[String]` are each defined.
+  * chooses, as `"$words"`: a [[QueryWorkflow]] delivers its values as the model
+  * gives them under that name, apart from the value holding it, so its schema
+  * is the handle's alone, and it cannot be said as JSON. A recursive type
+  * refers to itself through definitions in the schema, each type told apart by
+  * its full name and type arguments, so that `Tree[Int]` and `Tree[String]` are
+  * each defined.
   *
   * The schema describes a derived type, each of its cases and each of its
   * fields in the words of its [[prompt]], a field's followed by its type's.
@@ -120,7 +120,7 @@ final class Schema[A] private (
   /**
     * The decoder reading a value from JSON, which reports every failure at once
     * where accumulating. It reads no stream, whose values lie outside the JSON
-    * holding its handle: only [[QueryService.send]] gives one.
+    * holding its handle: only a [[QueryWorkflow]] gives one.
     */
   lazy val decoder: Decoder[A] = read(Schema.unopened)
 
@@ -325,13 +325,13 @@ object Schema extends DerivedSchemas:
 
   /**
     * A stream of values, as a handle: a string of `$` and a name the model
-    * chooses for it. [[QueryService.send]] gives the stream as soon as the
-    * value holding its handle is read, and each of its values as the model
-    * gives it under that name. A stream cannot be said as JSON, as it would
-    * have to be run: say a list of its values instead.
+    * chooses for it. A [[QueryWorkflow]] gives the stream as soon as the value
+    * holding its handle is read, and each of its values as the model gives it
+    * under that name. A stream cannot be said as JSON, as it would have to be
+    * run: say a list of its values instead.
     *
     * @tparam F
-    *   The effect type, which [[QueryService.send]] must share.
+    *   The effect type, which the [[QueryWorkflow]] must share.
     *
     * @tparam A
     *   The type of the values.

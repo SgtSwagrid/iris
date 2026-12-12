@@ -39,7 +39,7 @@ import scala.compiletime.summonInline
   * @param cacheAll
   *   Whether a cache breakpoint closes the conversation as it is sent, never
   *   kept in it, so that a request going on from it reads it all from the
-  *   cache, as an agent marks each round.
+  *   cache, as a query marks each round of tools.
   */
 final case class PromptRequest
   (
@@ -59,6 +59,26 @@ final case class PromptRequest
     * a middleware may treat warming apart, as by charging it nothing.
     */
   def warming: Boolean = maxTokens.contains(0)
+
+  /**
+    * This request said after an `opening`: its conversation following the
+    * opening's, with the opening's instructions and settings where it has none
+    * of its own, and the tools of both.
+    */
+  private[iris] def after(opening: PromptRequest): PromptRequest =
+    PromptRequest(
+      Conversation(
+        opening.conversation.messages ++ conversation.messages,
+        conversation.instructions.orElse(opening.conversation.instructions),
+      ),
+      maxTokens.orElse(opening.maxTokens),
+      temperature.orElse(opening.temperature),
+      topP.orElse(opening.topP),
+      stopSequences.orElse(opening.stopSequences),
+      effort.orElse(opening.effort),
+      opening.tools ++ tools,
+      cacheAll || opening.cacheAll,
+    )
 
 object PromptRequest:
 

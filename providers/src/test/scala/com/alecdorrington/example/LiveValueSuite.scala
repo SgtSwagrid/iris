@@ -5,7 +5,6 @@ import cats.effect.{Deferred, IO, Ref, Resource}
 import cats.effect.unsafe.implicits.global
 import cats.syntax.all.*
 import com.alecdorrington.iris.*
-import com.alecdorrington.iris.agent.*
 import com.alecdorrington.iris.anthropic.*
 import com.alecdorrington.iris.api.*
 import com.alecdorrington.iris.prompt.*
@@ -245,8 +244,8 @@ class LiveValueSuite extends FunSuite:
     (read: A => IO[B])
     : IO[B] = streamer(replies*).flatMap((llm, _) =>
     llm
-      .query
-      .send[A](Conversation.userSays("Translate."))
+      .query[A]
+      .run(Conversation.userSays("Translate."))
       .flatMap(answer => read(answer.value)),
   )
 
@@ -270,8 +269,8 @@ class LiveValueSuite extends FunSuite:
         ) ++ toolStop
         (llm, sent) <- streamer(reply)
         read        <- llm
-          .query
-          .send[Page](Conversation.userSays("Translate."))
+          .query[Page]
+          .run(Conversation.userSays("Translate."))
           .flatMap: answering =>
             answering
               .value
@@ -466,8 +465,8 @@ class LiveValueSuite extends FunSuite:
           Stream(emits("root", page("Hi", "w")), done) ++ toolStop,
         )
         read <- llm
-          .query
-          .send[Page](Conversation.userSays("Translate."))
+          .query[Page]
+          .run(Conversation.userSays("Translate."))
           .flatMap(answering =>
             answering
               .value
@@ -479,11 +478,9 @@ class LiveValueSuite extends FunSuite:
         conversations <- sent
         (never, _)    <- streamer(List.fill(2)(written("Hi.", 3))*)
         failed        <- never
-          .query
-          .send[Page](QueryRequest(
-            PromptRequest(Conversation.userSays("Translate.")),
-            Some(2),
-          ))
+          .query[Page]
+          .withMaxAttempts(2)
+          .run(Conversation.userSays("Translate."))
           .attempt
       yield
         assertEquals(read, (Nil, 2))
@@ -523,8 +520,8 @@ class LiveValueSuite extends FunSuite:
           Stream(emits("w", word("b")), done) ++ toolStop,
         )
         read <- llm
-          .query
-          .send[Page](Conversation.userSays("Translate."))
+          .query[Page]
+          .run(Conversation.userSays("Translate."))
           .flatMap(answer =>
             answer.value.words.compile.toList.map(answer.value.title -> _),
           )
@@ -597,8 +594,8 @@ class LiveValueSuite extends FunSuite:
           ) ++ toolStop,
         )
         read <- llm
-          .query
-          .send[Two](Conversation.userSays("Count."))
+          .query[Two]
+          .run(Conversation.userSays("Count."))
           .flatMap(two => (two.value.first ++ two.value.second).compile.toList)
         conversations <- sent
       yield
@@ -629,8 +626,8 @@ class LiveValueSuite extends FunSuite:
         streamer(reply)
           .flatMap((llm, _) =>
             llm
-              .query
-              .send[Page](Conversation.userSays("Translate."))
+              .query[Page]
+              .run(Conversation.userSays("Translate."))
               .flatMap(answering =>
                 (
                   answering.value.words.attempt.compile.toList,
@@ -673,8 +670,8 @@ class LiveValueSuite extends FunSuite:
         ) ++ Stream.raiseError[IO](timedOut),
       ).flatMap((llm, _) =>
         llm
-          .query
-          .send[Page](Conversation.userSays("Translate."))
+          .query[Page]
+          .run(Conversation.userSays("Translate."))
           .flatMap(answering =>
             (
               answering.value.words.attempt.compile.toList,
@@ -702,8 +699,8 @@ class LiveValueSuite extends FunSuite:
           toolStop
         (llm, _) <- streamer(reply)
         read     <- llm
-          .query
-          .send[Page](Conversation.userSays("Translate."))
+          .query[Page]
+          .run(Conversation.userSays("Translate."))
           .flatMap: answering =>
             val words = answering.value.words
             for
@@ -732,7 +729,7 @@ class LiveValueSuite extends FunSuite:
           Stream(called(look)) ++ toolStop,
           Stream(emits("root", page("Hi", "w")), done) ++ toolStop,
         )
-        answer    <- llm.query.send[Page](Conversation.userSays("Translate."))
+        answer    <- llm.query[Page].run(Conversation.userSays("Translate."))
         responses <- answer.attempts
         conversations <- sent
       yield
@@ -753,8 +750,8 @@ class LiveValueSuite extends FunSuite:
         Stream(emits("w", word("a"), word("b")), done) ++ toolStop,
       ).flatMap((llm, _) =>
           llm
-            .query
-            .send[Page](Conversation.userSays("Translate."))
+            .query[Page]
+            .run(Conversation.userSays("Translate."))
             .flatMap(answer =>
               (
                 answer.attempts,
@@ -837,8 +834,8 @@ class LiveValueSuite extends FunSuite:
     )
     run(
       whole
-        .query
-        .send[Page](Conversation.userSays("Translate."))
+        .query[Page]
+        .run(Conversation.userSays("Translate."))
         .flatMap(_.value.words.compile.toList)
         .map(words => assertEquals(words, List(Word("a"), Word("b")))),
     )
@@ -854,10 +851,9 @@ class LiveValueSuite extends FunSuite:
             ended.complete(exit == Resource.ExitCase.Canceled).void,
           )
         (llm, _) <- streamer(reply)
-        asking   <-
-          llm.query.send[Page](Conversation.userSays("Translate.")).start
-        _         <- begun.get
-        _         <- asking.cancel
+        asking <- llm.query[Page].run(Conversation.userSays("Translate.")).start
+        _      <- begun.get
+        _      <- asking.cancel
         cancelled <- ended.get
       yield assert(cancelled),
     )
@@ -874,7 +870,7 @@ class LiveValueSuite extends FunSuite:
             ended.complete(exit == Resource.ExitCase.Canceled).void,
           )
         (llm, _) <- streamer(reply)
-        answer   <- llm.query.send[Page](Conversation.userSays("Translate."))
+        answer   <- llm.query[Page].run(Conversation.userSays("Translate."))
         _        <- answer.cancel
         words    <- answer.value.words.attempt.compile.toList
         whole    <- answer.attempts.attempt
@@ -896,8 +892,8 @@ class LiveValueSuite extends FunSuite:
     )
     run(
       anthropic
-        .query
-        .send[Person](Conversation.userSays("Invent a person."))
+        .query[Person]
+        .run(Conversation.userSays("Invent a person."))
         .flatMap(answer => answer.usage.map(answer.value -> _.outputTokens))
         .map(read => assertEquals(read, (Person("Ada", 36, None), 2))),
     )
@@ -924,15 +920,14 @@ class LiveValueSuite extends FunSuite:
   /** Asks for a stream of words given through emit, the dictionary run. */
   private def emitted
     (llm: PromptService[IO], attempts: Int = 3)
-    : IO[AgentResponse[IO, Stream[IO, Word]]] = Ref
+    : IO[QueryResponse[IO, Stream[IO, Word]]] = Ref
     .of[IO, List[String]](Nil)
     .flatMap(asked =>
       llm
-        .agent(dictionary(asked))
-        .send[Stream[IO, Word]](QueryRequest(
-          PromptRequest(Conversation.userSays("Translate.")),
-          Some(attempts),
-        )),
+        .query[Stream[IO, Word]]
+        .withTools(dictionary(asked))
+        .withMaxAttempts(attempts)
+        .run(Conversation.userSays("Translate.")),
     )
 
   test("a stream given through emit runs the tools asked for between elements"):
@@ -947,15 +942,16 @@ class LiveValueSuite extends FunSuite:
           stop,
         )
         read <- llm
-          .agent(dictionary(asked))
-          .send[Stream[IO, Word]](Conversation.userSays("Translate."))
+          .query[Stream[IO, Word]]
+          .withTools(dictionary(asked))
+          .run(Conversation.userSays("Translate."))
           .flatMap(answer =>
             answer
               .value
               .evalTap(_ => gate.complete(()))
               .compile
               .toList
-              .product(answer.responses.map(_.size)),
+              .product(answer.attempts.map(_.size)),
           )
         looked        <- asked.get
         conversations <- sent
@@ -984,19 +980,19 @@ class LiveValueSuite extends FunSuite:
           Stream(emits("w", word("a")), done) ++ toolStop,
         )
         answer <- llm
-          .agent(dictionary(asked))
-          .send[Page](Conversation.userSays("Translate."))
-        words  <- answer.value.words.compile.toList
-        rounds <- answer.iterations
-        sizes  <- rounds.traverse(_.attempts.map(_.size))
-        looked <- asked.get
+          .query[Page]
+          .withTools(dictionary(asked))
+          .run(Conversation.userSays("Translate."))
+        words    <- answer.value.words.compile.toList
+        attempts <- answer.attempts
+        looked   <- asked.get
       yield
         assertEquals(
           (answer.value.title, words),
           ("Hi", List(Word("a"))),
         )
         assertEquals(looked, List("Hi", "a"))
-        assertEquals(sizes, List(1, 1, 1)),
+        assertEquals(attempts.size, 3),
     )
 
   test("an emitted element that cannot be read is told, and emitted again"):
@@ -1009,8 +1005,9 @@ class LiveValueSuite extends FunSuite:
           stop,
         )
         words <- llm
-          .agent(dictionary(asked))
-          .send[Stream[IO, Word]](Conversation.userSays("Translate."))
+          .query[Stream[IO, Word]]
+          .withTools(dictionary(asked))
+          .run(Conversation.userSays("Translate."))
           .flatMap(_.value.compile.toList)
         conversations <- sent
       yield
@@ -1030,9 +1027,10 @@ class LiveValueSuite extends FunSuite:
           written("""{"name":"Ada","age":36}"""),
         )
         person <- llm
-          .agent(dictionary(asked))
-          .send[Person](Conversation.userSays("Invent a person."))
-          .flatMap(answer => answer.responses.map(answer.value -> _.size))
+          .query[Person]
+          .withTools(dictionary(asked))
+          .run(Conversation.userSays("Invent a person."))
+          .flatMap(answer => answer.attempts.map(answer.value -> _.size))
         looked        <- asked.get
         conversations <- sent
       yield
@@ -1058,14 +1056,15 @@ class LiveValueSuite extends FunSuite:
         .flatMap(asked =>
           streamer().flatMap((llm, _) =>
             llm
-              .agent(
+              .query[Stream[IO, Word]]
+              .withTools(
                 dictionary(asked),
                 RunnableTool[IO](
                   Tool(name, "Clashes.", Json.obj()),
                   _ => IO.pure("ok"),
                 ),
               )
-              .send[Stream[IO, Word]](Conversation.userSays("Translate."))
+              .run(Conversation.userSays("Translate."))
               .attempt,
           ),
         )
@@ -1094,8 +1093,12 @@ class LiveValueSuite extends FunSuite:
         .flatMap(asked =>
           streamer().flatMap((llm, _) =>
             List(
-              llm.agent(dictionary(asked)).send[Stream[IO, Word]](offered).void,
-              llm.query.send[Page](offered).void,
+              llm
+                .query[Stream[IO, Word]]
+                .withTools(dictionary(asked))
+                .run(offered)
+                .void,
+              llm.query[Page].run(offered).void,
             ).traverse(_.attempt),
           ),
         )
@@ -1115,8 +1118,8 @@ class LiveValueSuite extends FunSuite:
         offered <- Ref.of[IO, List[List[Tool]]](Nil)
         words   <- emitted(offering(offered)).flatMap(_.value.compile.toList)
         _       <- offering(offered)
-          .query
-          .send[Stream[IO, Verse]]("Recite.")
+          .query[Stream[IO, Verse]]
+          .run("Recite.")
           .flatMap(_.attempts)
         tools <- offered.get
       yield
@@ -1211,8 +1214,9 @@ class LiveValueSuite extends FunSuite:
           written("""{"name":"Ada","age":36}"""),
         )
         person <- whole
-          .agent(dictionary(asked))
-          .send[Person](Conversation.userSays("Invent a person."))
+          .query[Person]
+          .withTools(dictionary(asked))
+          .run(Conversation.userSays("Invent a person."))
           .map(_.value)
         streamed <- sent
         read     <- wholly
@@ -1246,8 +1250,9 @@ class LiveValueSuite extends FunSuite:
           stop,
         )
         words <- llm
-          .agent(dictionary(asked))
-          .send[Stream[IO, Word]](Conversation.userSays("Translate."))
+          .query[Stream[IO, Word]]
+          .withTools(dictionary(asked))
+          .run(Conversation.userSays("Translate."))
           .flatMap(_.value.compile.toList)
         looked        <- asked.get
         conversations <- sent
@@ -1270,7 +1275,7 @@ class LiveValueSuite extends FunSuite:
       for
         (llm, sent) <- streamer(Stream(emit("a"), emit("b"), done) ++ toolStop)
         read        <- emitted(llm).flatMap(answer =>
-          answer.value.compile.toList.product(answer.responses),
+          answer.value.compile.toList.product(answer.attempts),
         )
         conversations <- sent
       yield
@@ -1315,8 +1320,8 @@ class LiveValueSuite extends FunSuite:
           toolStop
         (llm, sent) <- streamer(reply)
         read        <- llm
-          .query
-          .send[Two](Conversation.userSays("Count."))
+          .query[Two]
+          .run(Conversation.userSays("Count."))
           .flatMap: answering =>
             (
               answering.value.first.compile.toList <* gate.complete(()),
@@ -1350,8 +1355,8 @@ class LiveValueSuite extends FunSuite:
           stop,
         )
         read <- llm
-          .query
-          .send[Page](Conversation.userSays("Translate."))
+          .query[Page]
+          .run(Conversation.userSays("Translate."))
           .flatMap(answer =>
             answer.value.words.compile.toList <* answer.attempts,
           )
@@ -1395,8 +1400,8 @@ class LiveValueSuite extends FunSuite:
         ) ++ Stream(ended(StopReason.MaxTokens)),
       ).flatMap((llm, _) =>
         llm
-          .query
-          .send[Page](Conversation.userSays("Translate."))
+          .query[Page]
+          .run(Conversation.userSays("Translate."))
           .flatMap(answering =>
             (answering.attempts.attempt, answering.value.words.compile.toList)
               .tupled,
@@ -1416,8 +1421,8 @@ class LiveValueSuite extends FunSuite:
           Stream(emits("root", page("Hi", "w")), done) ++ toolStop,
         )
         title <- llm
-          .query
-          .send[Page](Conversation.userSays("Translate."))
+          .query[Page]
+          .run(Conversation.userSays("Translate."))
           .map(_.value.title)
         conversations <- sent
       yield
@@ -1437,8 +1442,9 @@ class LiveValueSuite extends FunSuite:
           Stream(emit("b"), done) ++ toolStop,
         )
         words <- llm
-          .agent(dictionary(asked))
-          .send[Stream[IO, Word]](Conversation.userSays("Translate."))
+          .query[Stream[IO, Word]]
+          .withTools(dictionary(asked))
+          .run(Conversation.userSays("Translate."))
           .flatMap(_.value.compile.toList)
         looked        <- asked.get
         conversations <- sent
@@ -1524,11 +1530,10 @@ class LiveValueSuite extends FunSuite:
           stop,
         )
         words <- llm
-          .agent(AgentConfig(
-            List(dictionary(asked)),
-            maxIterations = Some(2),
-          ))
-          .send[Stream[IO, Word]](Conversation.userSays("Translate."))
+          .query[Stream[IO, Word]]
+          .withTools(dictionary(asked))
+          .withMaxIterations(2)
+          .run(Conversation.userSays("Translate."))
           .flatMap(_.value.attempt.compile.toList)
         looked <- asked.get
       yield
@@ -1572,7 +1577,7 @@ class LiveValueSuite extends FunSuite:
                 .attempt
                 .compile
                 .toList
-                .product(answer.responses.attempt),
+                .product(answer.attempts.attempt),
             )
           yield read match
             case (
@@ -1595,15 +1600,11 @@ class LiveValueSuite extends FunSuite:
       for
         (llm, sent) <- streamer(Stream(emit("a"), look("b")) ++ toolStop)
         read        <- llm
-          .agent(broken)
-          .send[Stream[IO, Word]](Conversation.userSays("Translate."))
+          .query[Stream[IO, Word]]
+          .withTools(broken)
+          .run(Conversation.userSays("Translate."))
           .flatMap(answer =>
-            answer
-              .value
-              .attempt
-              .compile
-              .toList
-              .product(answer.responses.attempt),
+            answer.value.attempt.compile.toList.product(answer.attempts.attempt),
           )
         conversations <- sent
       yield
@@ -1636,8 +1637,9 @@ class LiveValueSuite extends FunSuite:
         )
         (llm, _) <- streamer(Stream(emit("a"), look("b")) ++ toolStop)
         answer   <- llm
-          .agent(waiting)
-          .send[Stream[IO, Word]](Conversation.userSays("Translate."))
+          .query[Stream[IO, Word]]
+          .withTools(waiting)
+          .run(Conversation.userSays("Translate."))
         _     <- started.get
         _     <- answer.cancel
         _     <- stopped.get
@@ -1677,7 +1679,7 @@ class LiveValueSuite extends FunSuite:
       for
         (llm, _) <- streamer(written(""))
         read     <- emitted(llm).flatMap(answer =>
-          answer.value.compile.toList.attempt.product(answer.responses.attempt),
+          answer.value.compile.toList.attempt.product(answer.attempts.attempt),
         )
       yield read match
         case (
@@ -1708,7 +1710,7 @@ class LiveValueSuite extends FunSuite:
         )
         answer    <- emitted(llm)
         usage     <- answer.usage
-        responses <- answer.responses
+        responses <- answer.attempts
       yield assertEquals(
         (usage, responses.size),
         (Usage(uncachedTokens = 10, visibleTokens = 2), 2),
@@ -1753,8 +1755,8 @@ class LiveValueSuite extends FunSuite:
           Stream(emits("root", page("Hi", "w")), done) ++ toolStop,
         )
         // Given before its request is sent, so waited for to its end.
-        _ <- llm.query.send[Stream[IO, Word]]("Translate.").flatMap(_.attempts)
-        _ <- llm.query.send[Page]("Translate.").flatMap(_.attempts)
+        _ <- llm.query[Stream[IO, Word]].run("Translate.").flatMap(_.attempts)
+        _ <- llm.query[Page].run("Translate.").flatMap(_.attempts)
         conversations <- sent
       yield conversations.map(_.messages.last.text) match
         case List(flat, nested) =>
@@ -1792,29 +1794,24 @@ class LiveValueSuite extends FunSuite:
     val person       = """{"name":"Ada","age":36}"""
     val conversation = Conversation.userSays("Invent a person.")
     val prompt       = PromptRequest(conversation)
-    val query        = QueryRequest[Person](prompt)
     run(
       for
-        (llm, sent) <- streamer(List.fill(12)(written(person, 8))*)
+        (llm, sent) <- streamer(List.fill(9)(written(person, 8))*)
         prompted    <- List(
           llm.send("Invent a person."),
           llm.send(conversation),
           llm.send(prompt),
         ).sequence
         queried <- List(
-          llm.query.send[Person]("Invent a person."),
-          llm.query.send[Person](conversation),
-          llm.query.send[Person](prompt),
-          llm.query.send[Person](query),
+          llm.query[Person].run("Invent a person."),
+          llm.query[Person].run(conversation),
+          llm.query[Person].run(prompt),
         ).traverse(_.map(_.value))
-        agent = llm.agent()
-        acted <- List(
-          agent.send[Person]("Invent a person."),
-          agent.send[Person](conversation),
-          agent.send[Person](prompt),
-          agent.send[Person](query),
-          agent.send[Person](AgentRequest[IO, Person](query)),
-        ).traverse(_.map(_.value))
+        acted <- List[IO[Person]](
+          llm.query[Person].value.run("Invent a person."),
+          llm.query[Person].withTools().value.run(conversation),
+          llm.query[Person].withInput[String].value.run("Invent a person."),
+        ).sequence
         conversations <- sent
       yield
         assertEquals(
@@ -1823,10 +1820,10 @@ class LiveValueSuite extends FunSuite:
         )
         assertEquals(
           queried ++ acted,
-          List.fill(9)(Person("Ada", 36, None)),
+          List.fill(6)(Person("Ada", 36, None)),
         )
         // Each was sent what the user says, closed by the schema for a value.
-        assertEquals(conversations.size, 12)
+        assertEquals(conversations.size, 9)
         assert(
           conversations.forall(
             _.messages
@@ -1838,7 +1835,9 @@ class LiveValueSuite extends FunSuite:
         ),
     )
 
-  test("an agent's iterations are its rounds, each closed by the tools it ran"):
+  test(
+    "a query's attempts are every response it took, each round's among them",
+  ):
     run(
       for
         asked    <- Ref.of[IO, List[String]](Nil)
@@ -1849,18 +1848,12 @@ class LiveValueSuite extends FunSuite:
           written("""{"name":"Ada","age":36}"""),
         )
         answer <- llm
-          .agent(dictionary(asked))
-          .send[Person](Conversation.userSays("Invent a person."))
-        rounds <- answer.iterations
-        sizes  <- rounds.traverse(_.attempts.map(_.size))
-        all    <- answer.responses
+          .query[Person]
+          .withTools(dictionary(asked))
+          .run(Conversation.userSays("Invent a person."))
+        all <- answer.attempts
       yield
         assertEquals(answer.value, Person("Ada", 36, None))
-        assertEquals(sizes, List(1, 2))
-        assertEquals(
-          rounds.map(_.value),
-          List(None, Some(Person("Ada", 36, None))),
-        )
         assertEquals(
           all.map(_.stopReason),
           List(

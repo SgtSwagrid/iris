@@ -5,7 +5,6 @@ import com.alecdorrington.example.{Colour, Person}
 import com.alecdorrington.iris.Fixtures.{
   askWhole, config, json, prompting, streamed, totals,
 }
-import com.alecdorrington.iris.agent.*
 import com.alecdorrington.iris.anthropic.*
 import com.alecdorrington.iris.api.*
 import com.alecdorrington.iris.gemini.*
@@ -95,7 +94,7 @@ class AskSuite extends FunSuite:
   private def asked[A : Schema]
     (
       client: PromptService[SyncIO],
-      attempts: Int = QueryConfig().maxAttempts,
+      attempts: Int = QueryWorkflow.maxAttempts,
     )
     : Either[Throwable, A] = client
     .askWhole[A](prompt, attempts = attempts)
