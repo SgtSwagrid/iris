@@ -60,7 +60,7 @@ final class QueryWorkflow[F[_] : Async, A, B] private (
     *   with every response it took.
     */
   override def run(input: into[A]): F[QueryResponse[F, B]] =
-    reading(said(input).after(settings.context)).map(_.response)
+    asked(said(input).after(settings.context))
 
   /**
     * Asks for the value alone, without the responses it took.
@@ -191,9 +191,9 @@ final class QueryWorkflow[F[_] : Async, A, B] private (
 
   /**
     * Asks a request for the value: a type holding a stream as the model emits
-    * it, by [[Emitter]], and any other from whole responses, by one loop.
+    * it, by [[Emitter]], and any other from whole responses, both by one loop.
     */
-  private def reading(request: PromptRequest): F[Emitter.Reading[F, B]] =
+  private def asked(request: PromptRequest): F[QueryResponse[F, B]] =
     val tools = Toolbox(settings.tools)
     settings.maxIterations.traverse_(ValueReader.counted).liftTo[F] *>
       (if schema.gradual then
@@ -215,14 +215,11 @@ final class QueryWorkflow[F[_] : Async, A, B] private (
              request.copy(tools = tools.offered(request.tools)),
              settings.schemaPrompt,
              settings.maxAttempts,
-             ValueReader.Runner(
-               tools.runs,
-               tools.ran(_),
-               settings.maxIterations,
-             ),
+             tools,
+             settings.maxIterations,
            )
            .map((value, rounds) =>
-             Emitter.Reading(value, rounds.pure[F], Async[F].unit),
+             ValueReader.response(value, rounds.pure[F], Async[F].unit),
            ))
 
 object QueryWorkflow:

@@ -228,6 +228,7 @@ object Fixtures:
           ),
           None,
           attempts,
-          ValueReader.Runner(box.runs, box.ran(_), rounds),
+          box,
+          rounds,
         )
         .map((value, rounds) => value -> rounds.flatMap(_.responses))

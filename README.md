@@ -736,6 +736,8 @@ settings. The prompt and api layers are as they were.
 - `AgentResponse.iterations`, the responses of each round apart, is gone: `QueryResponse.attempts` lists
   every response in order, a round's attempts together.
 - `RunnableTool` is in `com.alecdorrington.iris.query`, and the package `agent` is gone.
+- `QueryError.Unreadable.responses` holds every response of every round of tools, as a value holding a stream
+  already gave them, where a value holding none failed with its last round's alone.
 
 ### Upgrading from 0.8
 

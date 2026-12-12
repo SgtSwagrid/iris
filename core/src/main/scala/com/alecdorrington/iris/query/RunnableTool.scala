@@ -84,12 +84,6 @@ private[iris] final case class Toolbox[F[_]](tools: List[RunnableTool[F]]):
   def runs(calls: List[MessagePart.ToolCall]): Boolean = calls.nonEmpty &&
     calls.forall(call => tools.exists(_.tool.name == call.tool))
 
-  /** The result of each call, of a tool in this box, in order. */
-  def ran
-    (calls: List[MessagePart.ToolCall])
-    (using Applicative[F])
-    : F[List[MessagePart.ToolResult]] = calls.traverse(run)
-
   /** The result of a call of a tool in this box. */
   def run
     (call: MessagePart.ToolCall)

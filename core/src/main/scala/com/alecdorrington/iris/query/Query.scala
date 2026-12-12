@@ -92,8 +92,8 @@ enum QueryError(message: String) extends Exception(message):
     *   message.
     *
     * @param responses
-    *   Every response asked for, oldest first, with their usage, also kept out
-    *   of the message.
+    *   Every response asked for, in every round of tools, oldest first, with
+    *   their usage, also kept out of the message.
     */
   case Unreadable
     (
@@ -161,89 +161,133 @@ private[iris] object ValueReader:
         case _ => conversation.userSays(prompt)
 
   /**
-    * The tools an ask runs itself, where the model asks for them.
+    * A round of an ask.
     *
-    * @param runs
-    *   Whether a response's calls are run, rather than asked again after.
+    * @param responses
+    *   The responses the round took, oldest first, the last the one read.
     *
-    * @param ran
-    *   The results of calls that are run, in order.
-    *
-    * @param maxIterations
-    *   The most rounds, in the last of which no call is run, or `None`.
+    * @param conversation
+    *   The conversation as the model saw it, with that last response.
     */
-  final case class Runner[F[_]]
+  final case class Round
     (
-      runs: List[MessagePart.ToolCall] => Boolean,
-      ran: List[MessagePart.ToolCall] => F[List[MessagePart.ToolResult]],
-      maxIterations: Option[Int],
+      responses: List[PromptResponse],
+      conversation: Conversation,
     )
 
   /**
-    * What follows a response: its end, calls to run, another attempt, or why
+    * What follows a response: its end, calls to answer, another attempt, or why
     * none.
     */
-  enum Verdict[+A]:
+  enum Verdict[+V]:
 
-    /** The value read, which ends the ask. */
-    case Answered(value: A)
+    /** What the ask ends with. */
+    case Answered(value: V)
 
-    /** Calls to run, their results told in another round. */
-    case Called(calls: List[MessagePart.ToolCall])
+    /**
+      * Calls whose results are told in another round, in order: each with what
+      * its reader told it already, or `None` for a tool to run.
+      */
+    case Called(told: List[(MessagePart.ToolCall, Option[String])])
 
-    /** Another attempt, at the conversation told what was wrong. */
-    case Again(conversation: Conversation)
+    /** Another attempt within the round, the model told what was wrong. */
+    case Again(why: String)
 
     /** Why the response cannot be read, where asking again could not help. */
     case Failed(why: String)
 
   /**
-    * What follows a response to a conversation: its value, its calls where they
-    * are `run`, another attempt told what was wrong, where `more` may be made
-    * and asking again could help, or why there is none. Calls that are not run
-    * are asked again, as a response that cannot be read is.
+    * What differs between the kinds of value one loop asks for: how a request
+    * is exchanged, reading what arrives as it does or once it is whole, and
+    * what follows its response.
+    *
+    * @tparam P
+    *   What the reader keeps from one exchange to the next.
+    *
+    * @tparam V
+    *   What its ask ends with.
     */
-  def verdict[A]
+  trait Reader[F[_], P, V]:
+
+    /**
+      * Sends a request, giving what the reader keeps after it and its response,
+      * or none where it ended before saying it was over.
+      */
+    def exchange(request: PromptRequest, kept: P)
+      : F[(P, Option[PromptResponse])]
+
+    /**
+      * What follows a response, the last of those its round has `sent`, in the
+      * round of a number, the first being one.
+      */
+    def verdict
+      (
+        kept: P,
+        sent: Vector[PromptResponse],
+        round: Int,
+      )
+      : Verdict[V]
+
+  /**
+    * The reader of a type holding no stream, from whole responses: a value ends
+    * the ask, a response that cannot be read is asked again while attempts are
+    * left and asking could help, and calls are run where `runs` says all of
+    * them are, in any round but the last allowed, and asked again otherwise.
+    */
+  private final class Whole[F[_] : Functor, A]
     (
+      send: PromptRequest => F[PromptResponse],
       schema: Schema[A],
-      conversation: Conversation,
-      response: PromptResponse,
-      more: Boolean,
-      run: List[MessagePart.ToolCall] => Boolean,
+      attempts: Int,
+      runs: List[MessagePart.ToolCall] => Boolean,
+      maxIterations: Option[Int],
     )
-    : Verdict[A] =
-    def again(why: String): Verdict[A] =
-      if more then Verdict.Again(corrected(conversation, response, why))
-      else Verdict.Failed(why)
-    if calledTools(response) then
-      if run(response.toolCalls) then Verdict.Called(response.toolCalls)
-      else again("It asked for a tool, which cannot be run here.")
-    else
-      hopeless(response).fold(
-        read(schema, response).leftMap(stopped(response, _)) match
-          case Right(value) => Verdict.Answered(value)
-          case Left(why)    => again(why),
-      )(Verdict.Failed(_))
+    extends Reader[F, Unit, A]:
+
+    override def exchange
+      (request: PromptRequest, kept: Unit)
+      : F[(Unit, Option[PromptResponse])] = send(request).map(kept -> _.some)
+
+    override def verdict
+      (
+        kept: Unit,
+        sent: Vector[PromptResponse],
+        round: Int,
+      )
+      : Verdict[A] =
+      val response                       = sent.last
+      def again(why: String): Verdict[A] =
+        if sent.size < attempts then Verdict.Again(why) else Verdict.Failed(why)
+      if calledTools(response) then
+        if !maxIterations.contains(round) && runs(response.toolCalls) then
+          Verdict.Called(response.toolCalls.map(_ -> None))
+        else again("It asked for a tool, which cannot be run here.")
+      else
+        hopeless(response).fold(
+          read(schema, response).leftMap(stopped(response, _)) match
+            case Right(value) => Verdict.Answered(value)
+            case Left(why)    => again(why),
+        )(Verdict.Failed(_))
 
   /**
     * Where an ask stands: the request to send next, the responses its round has
-    * taken already, and the rounds before it.
+    * taken already, the rounds before it, and what its reader keeps.
     */
-  private final case class Asking
+  private final case class Asking[P]
     (
       request: PromptRequest,
       sent: Vector[PromptResponse],
-      done: Vector[Emitter.Round],
+      done: Vector[Round],
+      kept: P,
     )
 
   /**
-    * Asks for a value of a type holding no stream, once each response is whole:
-    * one loop, with tools run or not, which asks again while a response cannot
-    * be read, `maxAttempts` times a round, and after the tools `runner` runs,
-    * round after round. The model is told the form its response must take by
-    * `schemaPrompt`, or Iris's own words where there is none. Gives the value
-    * with every round, oldest first; a failure carries its own round's
-    * responses.
+    * Asks for a value of a type holding no stream, once each response is whole,
+    * by the one loop ([[looped]]): it asks again while a response cannot be
+    * read, `maxAttempts` times a round, and after the `tools` it runs, round
+    * after round, `maxIterations` at most. The model is told the form its
+    * response must take by `schemaPrompt`, or Iris's own words where there is
+    * none. Gives the value with every round, oldest first.
     */
   def asked[F[_] : MonadThrow, A]
     (
@@ -252,76 +296,128 @@ private[iris] object ValueReader:
       request: PromptRequest,
       schemaPrompt: Option[String],
       maxAttempts: Int,
-      runner: Runner[F],
+      tools: Toolbox[F],
+      maxIterations: Option[Int],
     )
-    : F[(A, List[Emitter.Round])] = counted(maxAttempts).liftTo[F] *>
-    Workflow
-      .loop(Workflow.of(attempt(send, schema, maxAttempts, runner)))
-      .run(Asking(
-        request.copy(conversation =
-          opening(
-            request.conversation,
-            schemaPrompt.getOrElse(ValueReader.schemaPrompt(schema)),
-          ),
-        ),
-        Vector.empty,
-        Vector.empty,
-      ))
+    : F[(A, List[Round])] = counted(maxAttempts).liftTo[F] *> looped(
+    Whole(
+      send,
+      schema,
+      maxAttempts,
+      tools.runs,
+      maxIterations,
+    ),
+    tools.run,
+    request.copy(conversation =
+      opening(
+        request.conversation,
+        schemaPrompt.getOrElse(ValueReader.schemaPrompt(schema)),
+      ),
+    ),
+    (),
+  )
 
-  /** Sends an ask's next request, and goes on as its response says. */
-  private def attempt[F[_] : MonadThrow, A]
+  /**
+    * The one loop every value is asked for by, whatever its reader: each
+    * exchange is followed as the reader's verdict says, by the ask's end,
+    * another attempt within the round, told what was wrong, or another round,
+    * each call told its result, those the reader left to `run` run. Gives what
+    * the ask ended with and every round, oldest first; a failure carries every
+    * response of every round.
+    */
+  def looped[F[_] : MonadThrow, P, V]
     (
-      send: PromptRequest => F[PromptResponse],
-      schema: Schema[A],
-      attempts: Int,
-      runner: Runner[F],
+      reader: Reader[F, P, V],
+      run: MessagePart.ToolCall => F[MessagePart.ToolResult],
+      request: PromptRequest,
+      kept: P,
     )
-    (asking: Asking)
-    : F[Either[Asking, (A, List[Emitter.Round])]] = send(asking.request)
-    .flatMap: response =>
-      val responses = asking.sent :+ response
-      val round     = Emitter.Round(
-        responses.toList,
-        asking.request.conversation.modelSays(response),
-      )
-      val rounds = asking.done :+ round
-      val last   = runner.maxIterations.contains(rounds.size)
-      verdict(
-        schema,
-        asking.request.conversation,
-        response,
-        responses.size < attempts,
-        calls => !last && runner.runs(calls),
-      ) match
-        case Verdict.Answered(value) => (value -> rounds.toList).asRight.pure[F]
-        case Verdict.Called(calls)   => runner
-            .ran(calls)
-            .map(results =>
-              Asking(
-                onwards(
-                  asking.request,
-                  round.conversation,
-                  results,
+    : F[(V, List[Round])] = Workflow
+    .loop(Workflow.of(attempt(reader, run)))
+    .run(Asking(
+      request,
+      Vector.empty,
+      Vector.empty,
+      kept,
+    ))
+
+  /** Sends an ask's next request, and goes on as its reader says. */
+  private def attempt[F[_] : MonadThrow, P, V]
+    (
+      reader: Reader[F, P, V],
+      run: MessagePart.ToolCall => F[MessagePart.ToolResult],
+    )
+    (asking: Asking[P])
+    : F[Either[Asking[P], (V, List[Round])]] = reader
+    .exchange(asking.request, asking.kept)
+    .flatMap:
+      case (_, None) => unreadable(
+          asking.done,
+          asking.sent,
+          "Its stream ended before it said it was over.",
+        )
+      case (kept, Some(response)) =>
+        val sent  = asking.sent :+ response
+        val round = Round(
+          sent.toList,
+          asking.request.conversation.modelSays(response),
+        )
+        val rounds = asking.done :+ round
+        reader.verdict(kept, sent, rounds.size) match
+          case Verdict.Answered(value) =>
+            (value -> rounds.toList).asRight.pure[F]
+          case Verdict.Called(told) => told
+              .traverse:
+                case (call, Some(said)) =>
+                  MessagePart.ToolResult(call.id, call.tool, said).pure[F]
+                case (call, None) => run(call)
+              .map(results =>
+                Asking(
+                  onwards(
+                    asking.request,
+                    round.conversation,
+                    results,
+                  ),
+                  Vector.empty,
+                  rounds,
+                  kept,
+                ).asLeft,
+              )
+          case Verdict.Again(why) => Asking(
+              asking
+                .request
+                .copy(conversation =
+                  corrected(
+                    asking.request.conversation,
+                    response,
+                    why,
+                  ),
                 ),
-                Vector.empty,
-                rounds,
-              ).asLeft,
-            )
-        case Verdict.Again(conversation) => asking
-            .copy(
-              request = asking.request.copy(conversation = conversation),
-              sent = responses,
-            )
-            .asLeft
-            .pure[F]
-        case Verdict.Failed(why) =>
-          QueryError.Unreadable(why, responses.toList).raiseError
+              sent,
+              asking.done,
+              kept,
+            ).asLeft.pure[F]
+          case Verdict.Failed(why) => unreadable(asking.done, sent, why)
+
+  /** Fails with every response the rounds before took, and this one's. */
+  private def unreadable[F[_] : MonadThrow, A]
+    (
+      done: Vector[Round],
+      sent: Vector[PromptResponse],
+      why: String,
+    )
+    : F[A] = QueryError
+    .Unreadable(
+      why,
+      (done.flatMap(_.responses) ++ sent).toList,
+    )
+    .raiseError
 
   /**
     * The request a round is followed by: going on from the conversation it
     * ended with, the results of its calls told, and what lies before cached.
     */
-  def onwards
+  private def onwards
     (
       request: PromptRequest,
       conversation: Conversation,
@@ -330,6 +426,23 @@ private[iris] object ValueReader:
     : PromptRequest = request.copy(
     conversation = conversation.toolSays(results*),
     cacheAll = true,
+  )
+
+  /**
+    * A value as a query gives it, its rounds' responses its attempts, and its
+    * conversation the last round's.
+    */
+  def response[F[_] : Functor, A]
+    (
+      value: A,
+      rounds: F[List[Round]],
+      cancel: F[Unit],
+    )
+    : QueryResponse[F, A] = QueryResponse(
+    value,
+    rounds.map(_.flatMap(_.responses)),
+    cancel,
+    rounds.map(_.last.conversation),
   )
 
   /**

@@ -60,13 +60,20 @@ step of a workflow (the user's design, 2026-12-12, which demoted the `query` and
   other as the model emits it (`Emitter`), its schema prompt added once per conversation (`ValueReader.opening`), and
   gives the conversation as the model saw it last (`QueryResponse.conversation`). A query always ends with a value
   (`value: A`): a response calling a tool it does not run is answered as an unreadable one is and asked again, never
-  ended at (the user: "it should be a retry"). The reading of a type holding no stream is one loop, tools or none,
-  `ValueReader.asked`, a `Workflow.loop` over one exchange, judged by `ValueReader.verdict`: a value ends it, a
-  reply that cannot be read is corrected and asked again, and calls its `Runner` runs (the query's `Toolbox`'s, in
-  any round but the last allowed) have their results told in another round
-  (`ValueReader.onwards`), each round attempting afresh. Its state (`Asking`) is the request as last sent, the
-  responses of this round and the rounds done, and a failure carries its own round's responses. A type holding a stream comes
-  through `emit` (`Emitter.read`, in core's CLAUDE.md), which runs its own rounds, the query's tools among them.
+  ended at (the user: "it should be a retry"). Every value is asked for by one loop, whatever its type and with tools or none:
+  `ValueReader.looped`, a `Workflow.loop` over one exchange, whose state (`Asking`) is the request as last sent, the
+  responses of this round, the rounds done and what its reader keeps. What differs by type is its `Reader` alone,
+  two methods: `exchange`, how a request is sent and read (`Whole`, a type holding no stream, sends it and takes
+  the whole response; `Emitter`, one holding a stream, streams it and answers its own tools, `emit` and `done`, as
+  each call arrives), and `verdict`, what follows a response (`Answered`; `Called`, each call with what its
+  reader told it already or `None` for a tool to run; `Again(why)`; `Failed(why)`). The loop does the rest alike:
+  a correction within the round (`ValueReader.corrected`), another round with each call's result told and what
+  lies before cached (`onwards`), the tools run (`Toolbox.run`), each round attempting afresh, and a failure
+  carrying every response of every round. Before 2026-12-12 `Emitter` ran rounds of its own (`round`, `turned`),
+  and a type holding no stream failed with its own round's responses alone, which the one loop made every
+  round's, as `QueryResponse.attempts` is. The readers still differ in what a call of a tool nobody runs means
+  (`Whole` asks again, counting an attempt; `Emitter` tells it there is none, `Emitter.unknown`) and in the last
+  round allowed (`Whole` asks again for the value; `Emitter` fails), both in their `verdict`.
   0.9's `AgentResponse.iterations`, each round's responses apart, went with the services: `attempts` lists every
   response in order, and nothing public groups them by round.
 Every service has one abstract method, `stream`, as does a workflow, `run`: `api` and `prompt` responses hold no
@@ -119,10 +126,9 @@ is made, and a request with none fails with `ApiError.Misconfigured`.
   2. Done: `prompt.query[B]`, the `QueryWorkflow` above, with the services, their requests, configs and
      `AgentResponse` removed, `RunnableTool` moved to `query`, the package `agent` gone, and every suite, README
      and `CLAUDE.md` ported (0.10.0, README's *Upgrading from 0.9*).
-  3. `emit` and `done` as tools of that loop (eager: run as their call arrives; able to refuse, and to ask to
-     end), so `Emitter` keeps no loop of its own, only its reading of elements. What differs by type is a reader:
-     how it asks, the tools it adds, what a response with no call means, where the value comes from, and what
-     calls mean with no round left (asked again for a type holding no stream, a failure for one holding one).
+  3. Done: `emit` and `done` as tools of that loop, answered as their calls arrive, so `Emitter` keeps no loop
+     of its own, only its reading of elements, as the loop's `Reader` (above). One test changed: a failure
+     after rounds of tools carries every round's responses.
   4. `Action` (`Call`, `Sequential`, `Parallel`), an aggregate of tool calls run with no request between, a
      later call using an earlier one's output, given as one ordinary `RunnableTool` (`Action.tool`).
   5. `WorkflowDefinition` (`Query`, `Sequential`, `Parallel`, `Each`, `Repeated`), a workflow as data with a
@@ -134,7 +140,8 @@ is made, and a request with none fails with `ApiError.Misconfigured`.
   argument); whether `withContext` is the fixed opening (built so), and whether `withHistory` should say the
   history after the context's messages rather than in their place; whether anything should group a query's
   responses by round, as `iterations` did; one rule for a call of a tool nobody runs, which a type holding
-  no stream asks again after and one holding a stream answers as unknown.
+  no stream asks again after and one holding a stream answers as unknown, each now one line of its reader's
+  `verdict`.
 - Names are plain and of one sense (the user's 0.5.0 naming pass): never a name as readily taken for a verb as for
   what it names, as `Reply` and `Answer` were (`PromptRequest`, with its prefix, reads only as a thing), nor "assistant" (a message's owners are the user, the model and the tools, each provider naming them as
   its API does). Public types take their layer's name (`ApiService`, `PromptRequest`, `QueryResponse`, `QueryWorkflow`;
@@ -175,10 +182,10 @@ is made, and a request with none fails with `ApiError.Misconfigured`.
   checked: a `Budget` is what bounds the tool loop below by what it spends. Services themselves stay
   stateless. Iris runs a tool only where the host hands a query one with its implementation (`RunnableTool`, `withTools`), which
   the user chose, as handing it over says it may run: the query then runs any the model asks for alone (`Toolbox.runs`), tells
-  it their outputs and asks it to go on (`ValueReader.onwards`), each round with `maxAttempts` attempts of its
+  it their outputs and asks it to go on (`ValueReader.looped`), each round with `maxAttempts` attempts of its
   own. The rounds are as many as the model asks for unless the query's own `withMaxIterations` caps them, as the design gives every layer one: in the last round allowed, a call is asked
-  again, as a query asks again after any, so the value still comes (`ValueReader.attempt`), and a value
-  given through `emit` fails (`Emitter.turned`). Uncapped is
+  again, as a query asks again after any, so the value still comes (`Whole.verdict`), and a value
+  given through `emit` fails (`Emitter.verdict`). Uncapped is
   the default, as the user chose to bound a runaway loop by what it spends, through a metered prompt service, a
   count of rounds saying little of cost. A host running tools itself offers them in `PromptRequest.tools` and reads
   `PromptResponse.toolCalls` from the prompt layer, as a query asks again after a call of a tool it does not

@@ -1,7 +1,6 @@
 package com.alecdorrington.iris
 package query
 
-import cats.Functor
 import cats.effect.{Async, Deferred}
 import cats.effect.syntax.all.*
 import cats.syntax.all.*
@@ -85,10 +84,12 @@ private[iris] object Emissions:
   * stream within an element is written as a handle, a name of the model's
   * choosing, to which later calls then emit. The answer is given as soon as
   * `root` is, and each stream fed as its calls arrive, in a fiber of its own,
-  * round after round, the tools the model asks for between them run. A call of
-  * `done` naming a stream ends that one alone, and the answer is over once a
-  * response asking for nothing more calls `done` naming none, or leaves no
-  * stream going, or the model stops calling tools.
+  * round after round, the tools the model asks for between them run: the one
+  * loop every value is asked for by ([[ValueReader.looped]]), of which this is
+  * the reader, `emit` and `done` its own tools, answered as each call arrives.
+  * A call of `done` naming a stream ends that one alone, and the answer is over
+  * once a response asking for nothing more calls `done` naming none, or leaves
+  * no stream going, or the model stops calling tools.
   */
 private[iris] final class Emitter[F[_] : Async, A]
   (
@@ -101,57 +102,12 @@ private[iris] final class Emitter[F[_] : Async, A]
     emissions: Emissions[F],
     ended: Deferred[
       F,
-      Either[Throwable, List[Emitter.Round]],
+      Either[Throwable, List[ValueReader.Round]],
     ],
-  ):
+  )
+  extends ValueReader.Reader[F, Emitter.Kept, Unit]:
 
-  /**
-    * How far the answer has come: the streams that take elements, by name, each
-    * with its elements' schema, those that have ended, the elements taken, and
-    * the refusals in a row since the last.
-    */
-  private final case class Progress
-    (
-      named: Map[String, Schema[?]],
-      closed: Set[String] = Set.empty,
-      taken: Int = 0,
-      wrong: Int = 0,
-    ):
-
-    /** This with a stream ended, taking no more. */
-    def closing(stream: String): Progress = copy(
-      named = named - stream,
-      closed = closed + stream,
-    )
-
-    /** Whether the model has begun its answer, by an element or an end. */
-    def begun: Boolean = taken > 0 || closed.nonEmpty
-
-    /** This after a call that could not be taken. */
-    def mistaken: Progress = copy(wrong = wrong + 1)
-
-  /**
-    * One response's calls, as they arrive: what the model is told of each, or
-    * `None` for a tool to run, whether a call of Iris's own in it was refused,
-    * after which every later one is too, so that elements arrive in order, and
-    * whether it called [[Emitter.done]] naming no stream.
-    */
-  private final case class Turn
-    (
-      told: Vector[(MessagePart.ToolCall, Option[String])] = Vector.empty,
-      refused: Boolean = false,
-      done: Boolean = false,
-    ):
-
-    def said(call: MessagePart.ToolCall, word: String): Turn =
-      copy(told = told :+ (call -> Some(word)))
-
-    /** This with a call refused, told why. */
-    def refusing(call: MessagePart.ToolCall, why: String): Turn =
-      said(call, why).copy(refused = true)
-
-    /** Whether it leaves nothing to run or give again. */
-    def settled: Boolean = !refused && told.forall(_._2.isDefined)
+  import Emitter.{Progress, Turn}
 
   /**
     * The answer: the stream `root` itself where it is one, given at once, and
@@ -175,34 +131,34 @@ private[iris] final class Emitter[F[_] : Async, A]
         .map(_.asInstanceOf[A])
 
   /** Every round the answer took, oldest first, once the last ends. */
-  def rounds: F[List[Emitter.Round]] = ended.get.rethrow
+  def rounds: F[List[ValueReader.Round]] = ended.get.rethrow
 
   /** Asks round after round, failing the answer where it cannot go on. */
-  def read: F[Unit] = round(
-    asked,
-    Progress(Map(Emitter.root -> Emitter.rooted(schema))),
-    Vector.empty,
-    Vector.empty,
-  ).handleErrorWith(failed(_).uncancelable)
+  def read: F[Unit] = ValueReader
+    .looped(
+      this,
+      run,
+      asked,
+      Progress(Map(Emitter.root -> Emitter.rooted(schema))) -> Turn(),
+    )
+    .flatMap((_, rounds) => finished(rounds))
+    .handleErrorWith(failed(_).uncancelable)
     .onCancel(failed(
       IllegalStateException("The answer was cancelled before its reply ended."),
     ))
 
   /**
-    * Sends a round's request, reading each call as it arrives, then goes on as
-    * its response says, after those the round has `sent` already and the rounds
-    * `done`.
+    * Sends a round's request, reading each call as it arrives: the progress
+    * after it, and what its response's calls were told.
     */
-  private def round
+  override def exchange
     (
       request: PromptRequest,
-      progress: Progress,
-      sent: Vector[PromptResponse],
-      done: Vector[Emitter.Round],
+      kept: Emitter.Kept,
     )
-    : F[Unit] = prompt
+    : F[(Emitter.Kept, Option[PromptResponse])] = prompt
     .stream(request)
-    .evalMapAccumulate((progress, Turn())):
+    .evalMapAccumulate(kept._1 -> Turn()):
       case (
           (progress, turn),
           PromptEvent.Written(
@@ -219,19 +175,7 @@ private[iris] final class Emitter[F[_] : Async, A]
       case (state, _) => (state -> none[PromptResponse]).pure[F]
     .compile
     .last
-    .flatMap:
-      case Some(((progress, turn), Some(response))) => turned(
-          request,
-          progress,
-          turn,
-          sent :+ response,
-          done,
-        )
-      case _ => unreadable(
-          done,
-          sent,
-          "Its stream ended before it said it was over.",
-        )
+    .map(_.getOrElse(kept -> None))
 
   /** Reads a call as it arrives, feeding the elements it emits. */
   private def called
@@ -364,23 +308,20 @@ private[iris] final class Emitter[F[_] : Async, A]
     )
 
   /**
-    * Goes on from a round's response as it and its calls say: failing, ending
+    * What follows a round's response, as it and its calls say: failing, ending
     * the answer, asking again for one not begun, or telling each call its
     * result, the tools asked for run, in a round more.
     */
-  private def turned
+  override def verdict
     (
-      request: PromptRequest,
-      progress: Progress,
-      turn: Turn,
+      kept: Emitter.Kept,
       sent: Vector[PromptResponse],
-      done: Vector[Emitter.Round],
+      round: Int,
     )
-    : F[Unit] =
-    val response     = sent.last
-    val conversation = request.conversation.modelSays(response)
-    val rounds       = done :+ Emitter.Round(sent.toList, conversation)
-    val silent       = turn.told.isEmpty
+    : ValueReader.Verdict[Unit] =
+    val (progress, turn) = kept
+    val response         = sent.last
+    val silent           = turn.told.isEmpty
     // Over where it said so, its answer given, or left no stream going.
     val ends = turn.settled &&
       (turn.done && (schema.streamed || progress.taken > 0) ||
@@ -397,61 +338,18 @@ private[iris] final class Emitter[F[_] : Async, A]
           )
           .flatten,
       )
-      .orElse(
-        Option.when(!silent && !ends && maxIterations.contains(rounds.size))(
-          s"It was still calling tools after ${ rounds.size } rounds.",
-        ),
-      ) match
-        case Some(why) => unreadable(done, sent, why)
-        case None if ends || silent && progress.begun => finished(rounds)
-        case None if silent                           =>
-          round(
-            request.copy(conversation =
-              ValueReader.corrected(
-                request.conversation,
-                response,
-                Emitter.unanswered,
-              ),
-            ),
-            progress,
-            sent,
-            done,
-          )
-        case None => turn
-            .told
-            .traverse:
-              case (call, Some(said)) =>
-                MessagePart.ToolResult(call.id, call.tool, said).pure[F]
-              case (call, None) => run(call)
-            .flatMap(results =>
-              round(
-                request.copy(
-                  conversation = conversation.toolSays(results*),
-                  cacheAll = true,
-                ),
-                progress,
-                Vector.empty,
-                rounds,
-              ),
-            )
-
-  /** Fails with every response the rounds before took, and this one's. */
-  private def unreadable
-    (
-      done: Vector[Emitter.Round],
-      sent: Vector[PromptResponse],
-      why: String,
-    )
-    : F[Unit] = QueryError
-    .Unreadable(
-      why,
-      (done.flatMap(_.responses) ++ sent).toList,
-    )
-    .raiseError
+      .orElse(Option.when(!silent && !ends && maxIterations.contains(round))(
+        s"It was still calling tools after $round rounds.",
+      )) match
+        case Some(why) => ValueReader.Verdict.Failed(why)
+        case None if ends || silent && progress.begun =>
+          ValueReader.Verdict.Answered(())
+        case None if silent => ValueReader.Verdict.Again(Emitter.unanswered)
+        case None           => ValueReader.Verdict.Called(turn.told.toList)
 
   /** Ends the answer's streams, and its rounds. */
-  private def finished(rounds: Vector[Emitter.Round]): F[Unit] =
-    emissions.end(Right(())) *> ended.complete(Right(rounds.toList)).void
+  private def finished(rounds: List[ValueReader.Round]): F[Unit] = emissions
+    .end(Right(())) *> ended.complete(Right(rounds)).void
 
   /** Fails the answer's streams, and its rounds. */
   private def failed(error: Throwable): F[Unit] = ended.complete(Left(error)) *>
@@ -459,48 +357,56 @@ private[iris] final class Emitter[F[_] : Async, A]
 
 private[iris] object Emitter:
 
-  /**
-    * A round of an emitted answer.
-    *
-    * @param responses
-    *   The responses the round took, oldest first, the last the one whose calls
-    *   were read.
-    *
-    * @param conversation
-    *   The conversation as the model saw it, with that last response.
-    */
-  final case class Round
-    (
-      responses: List[PromptResponse],
-      conversation: Conversation,
-    )
+  /** What the reader keeps: its progress, and the last response's turn. */
+  type Kept = (Progress, Turn)
 
   /**
-    * An emitted answer, as it is being read.
-    *
-    * @param value
-    *   The answer, its streams fed as the model emits to them.
-    *
-    * @param rounds
-    *   Every round the answer took, oldest first, once the last ends.
-    *
-    * @param cancel
-    *   Stops reading the answer, failing its streams and rounds.
+    * How far the answer has come: the streams that take elements, by name, each
+    * with its elements' schema, those that have ended, the elements taken, and
+    * the refusals in a row since the last.
     */
-  final case class Reading[F[_], A]
+  final case class Progress
     (
-      value: A,
-      rounds: F[List[Round]],
-      cancel: F[Unit],
+      named: Map[String, Schema[?]],
+      closed: Set[String] = Set.empty,
+      taken: Int = 0,
+      wrong: Int = 0,
     ):
 
-    /** The answer as a query gives it, its rounds' responses its attempts. */
-    def response(using Functor[F]): QueryResponse[F, A] = QueryResponse(
-      value,
-      rounds.map(_.flatMap(_.responses)),
-      cancel,
-      rounds.map(_.last.conversation),
+    /** This with a stream ended, taking no more. */
+    def closing(stream: String): Progress = copy(
+      named = named - stream,
+      closed = closed + stream,
     )
+
+    /** Whether the model has begun its answer, by an element or an end. */
+    def begun: Boolean = taken > 0 || closed.nonEmpty
+
+    /** This after a call that could not be taken. */
+    def mistaken: Progress = copy(wrong = wrong + 1)
+
+  /**
+    * One response's calls, as they arrive: what the model is told of each, or
+    * `None` for a tool to run, whether a call of Iris's own in it was refused,
+    * after which every later one is too, so that elements arrive in order, and
+    * whether it called [[Emitter.done]] naming no stream.
+    */
+  final case class Turn
+    (
+      told: Vector[(MessagePart.ToolCall, Option[String])] = Vector.empty,
+      refused: Boolean = false,
+      done: Boolean = false,
+    ):
+
+    def said(call: MessagePart.ToolCall, word: String): Turn =
+      copy(told = told :+ (call -> Some(word)))
+
+    /** This with a call refused, told why. */
+    def refusing(call: MessagePart.ToolCall, why: String): Turn =
+      said(call, why).copy(refused = true)
+
+    /** Whether it leaves nothing to run or give again. */
+    def settled: Boolean = !refused && told.forall(_._2.isDefined)
 
   /**
     * Asks for a value holding a stream through `emit`, given as soon as all of
@@ -519,7 +425,7 @@ private[iris] object Emitter:
       maxAttempts: Int,
       maxIterations: Option[Int],
     )
-    : F[Reading[F, A]] =
+    : F[QueryResponse[F, A]] =
     val offered = tools ++ Emitter.tools(schema)
     val asked   = request.copy(
       conversation = ValueReader.opening(
@@ -529,8 +435,14 @@ private[iris] object Emitter:
       tools = offered,
     )
     (ValueReader.counted(maxAttempts) *> unclaimed(request.tools, offered))
-      .liftTo[F] *> (Emissions[F], Deferred[F, Either[Throwable, List[Round]]])
-        .mapN(Emitter(
+      .liftTo[F] *>
+      (
+        Emissions[F],
+        Deferred[
+          F,
+          Either[Throwable, List[ValueReader.Round]],
+        ],
+      ).mapN(Emitter(
           prompt,
           schema,
           asked,
@@ -548,14 +460,14 @@ private[iris] object Emitter:
     */
   private def started[F[_] : Async, A]
     (emitter: Emitter[F, A])
-    : F[Reading[F, A]] = Async[F].uncancelable(poll =>
+    : F[QueryResponse[F, A]] = Async[F].uncancelable(poll =>
     emitter
       .read
       .start
       .flatMap(reading =>
         poll(emitter.answer)
           .onCancel(reading.cancel)
-          .map(Reading(_, emitter.rounds, reading.cancel)),
+          .map(ValueReader.response(_, emitter.rounds, reading.cancel)),
       ),
   )
 
