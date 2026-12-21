@@ -1,16 +1,16 @@
 # CLAUDE.md
 
-Iris's core (`iris-core`): the `prompt`, `query` and `agent` layers, conversations, usage, money and schemas, with no
-provider, no HTTP and no code of one platform's. The repository's [CLAUDE.md](../CLAUDE.md) describes the whole, and
+Iris's core (`iris-core`): the `prompt` layer, queries, workflows, conversations, usage, money and
+schemas, with no provider, no HTTP and no code of one platform's. The repository's [CLAUDE.md](../CLAUDE.md) describes the whole, and
 what every module shares.
 
-- `QueryService.send[A : Schema]` reads every type one way, `String` included, and always gives a
+- A query, `prompt.query[A : Schema]` (a `QueryWorkflow`), reads every type one way, `String` included, and always gives a
   `QueryResponse[F, A]`: its `value`, an `A` (a response calling a tool is asked again, as an unreadable one is),
   and `attempts`, every response the query took, the last the one the value was read from. Tool calls count only under `ToolCall`,
   `Completed` or `StopSequence` (`ValueReader.calledTools`), never under a refusal or the token limit. Never read one type differently from another, as
   0.2's `Answer` type class once did, nor give some types a different result: the user wants every ask
   uniform. The provider's own response is a `PromptResponse`, which a prompt's `send` and `warmCache` give. A query is built on
-  its prompt service alone, provider-agnostic, passing `ValueReader.whole` its `send` as a function: the schema is asked for in words closing the
+  its prompt service alone, provider-agnostic, passing `ValueReader.asked` its `send` as a function: the schema is asked for in words closing the
   last user message (never the system message, so a cached prefix is sent alike), not through a provider's
   native structured output. It stays after every breakpoint of the host's, so is never cached with the host's
   prefix (only within an ask, by a round's, above), by the user's choice on the
@@ -152,7 +152,7 @@ what every module shares.
   element is decoded when its call arrives, by the decoder a whole reply's
   would be, and one that cannot be read is told back (`Emitter.refused`, with its index, those before it in the
   call taken), the reply's later emits refused unread (`Emitter.skipped`) so that elements keep their order,
-  up to `maxAttempts` refusals in a row, a query's as an agent's. A response calling no tool before anything is
+  up to `maxAttempts` refusals in a row, with tools run or not. A response calling no tool before anything is
   taken is asked again, told to use `emit` (`ValueReader.corrected`), its attempts within one round; once
   elements have come, it ends the value, as the model stopping does. JSON written as text is no longer read for
   such a type, nor is there an empty-array special case: an empty stream is `done` alone. A response cut off or
@@ -179,3 +179,12 @@ what every module shares.
   where they were written), so measure before relying on them, Gemini's `anyOf` items above all. A value that is itself a stream is given before
   any request, so its request's failure reaches its stream, not `send`. The encoder of a stream still throws (a
   stream cannot be said without being run), and `F` must be the client's (the cast is unchecked).
+- A `Workflow[F, A, B]` (`workflow/Workflow.scala`) is a trait of one abstract method, `run`, so a lambda is one,
+  as a `PromptService` is. Its input is contravariant and its output invariant, as `F` has no variance for a
+  covariant output to pass through. `run` takes `into[A]`, which converts at the call site for a type parameter
+  as for a named type (`WorkflowSuite` runs a workflow of a `PromptRequest` on text). Every combinator is one
+  line over `F`, delegating to cats or fs2 (`traverse`, `parTraverse`, `tailRecM`, `evalMap`, `parEvalMap`), and
+  is a method: there are no cats instances and no symbolic aliases, by the choice that each has one spelling,
+  and no combinator for what the prompt layer already does (metering, budgets, sending again). A `par` prefix
+  always means at once. `sequential` folds over `stages.toList`: cats' `foldLeftM` over the `Seq` a spliced
+  list arrives as took 11 seconds for 100,000 stages, and takes none over a `List`.

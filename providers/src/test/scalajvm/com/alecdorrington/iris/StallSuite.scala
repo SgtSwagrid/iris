@@ -61,7 +61,7 @@ class StallSuite extends FunSuite:
 
   private def asked(configured: ApiConfig) = model
     .prompt[IO](configured, config)
-    .use(_.query.send[String](Conversation.userSays("Hello")).attempt)
+    .use(_.query[String].run(Conversation.userSays("Hello")).attempt)
     .unsafeRunTimed(30.seconds)
 
   private val timedOut = ApiError.TimedOut("Anthropic", deadline)

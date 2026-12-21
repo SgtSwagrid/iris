@@ -61,8 +61,8 @@ final class Budget[F[_] : MonadThrow] private (
     * Limits a prompt service to this budget. Each request is refused with
     * [[PromptError.OverBudget]] once the budget is spent, before it starts, and
     * charged what its response cost, as [[PromptService.metered]] meters it.
-    * Every attempt and round of a query or an agent is a request of its own,
-    * and so is warming.
+    * Every attempt and round of a query is a request of its own, and so is
+    * warming.
     *
     * @param prompt
     *   The service to limit.

@@ -16,8 +16,8 @@ adapters for Anthropic, OpenAI and Google Gemini, built on Cats Effect, sttp and
 
 It is six modules under `com.alecdorrington.iris`, each an artifact cross-built for the JVM and Scala.js, all of one
 version (the user's design, 2026-11-04, written up at https://claude.ai/artifact/NPwB9TdKkKwjNzpgVJ57Bb):
-- `core/` (`iris-core`): the `prompt`, `query` and `agent` layers, conversations, `Usage`, `Usd`, `Rates` and schemas.
-  No sttp, no models, no platform-specific code.
+- `core/` (`iris-core`): the `prompt` layer, queries, workflows, conversations, `Usage`, `Usd`, `Rates`
+  and schemas. No sttp, no models, no platform-specific code.
 - `providers/http/` (`iris-http`): the `api` layer, what every provider shares over HTTP, `Platform`, and the
   `Provider` and `ProviderModel` traits.
 - `providers/anthropic/`, `providers/openai/`, `providers/gemini/` (`iris-anthropic`, `iris-openai`, `iris-gemini`):
@@ -28,10 +28,11 @@ version (the user's design, 2026-11-04, written up at https://claude.ai/artifact
 
 Each module has a CLAUDE.md of its own for what is particular to it. Packages follow the layers: the vocabulary they
 share (`Conversation`, `Message` and its parts, `Usage`, `Usd`, `Rates`, `MediaType`) is in `com.alecdorrington.iris`,
-then `.api`, `.prompt`, `.query` and `.agent`, a package per provider, and `.providers`. A source in a subpackage
+then `.api`, `.prompt`, `.query` and `.workflow`, a package per provider, and `.providers`. A source in a subpackage
 opens with chained package clauses (`package com.alecdorrington.iris`, then `package query`), so that the root's
-members need no import, and internals stay `private[iris]` across modules. The four layers are each a service made
-from the one below, with a request, a response, a configuration and errors of its own:
+members need no import, and internals stay `private[iris]` across modules. Two layers are each a service, the upper
+made from the lower, with a request, a response, a configuration and errors of its own, and over them a query is one
+step of a workflow (the user's design, 2026-12-12, which demoted the `query` and `agent` services of 0.9 to this):
 - `api` (`ApiService`, `ApiRequest`, `ApiConfig`, `ApiError`): one exchange of a provider's own JSON, made by
   `provider.api`. `HttpApiService` implements it over HTTP for every provider, as its `Provider` says (credentials,
   origin, refusals, Gemini's `alt=sse`), streamed requests through `EventStreams`'s exchanges; `RetryingApiService` (`retrying`) is its
@@ -43,31 +44,48 @@ from the one below, with a request, a response, a configuration and errors of it
   middleware. `PromptService.of` answers whole (`PromptResponse.events`), as hosts' caches and fakes do, and
   `PromptRequest.warming` names what `warmCache` sends (`maxTokens` 0), as both hosts' ports wrote these themselves.
   `TokenCounter` (`model.counter(api)`) stands apart, as counting is no prompt.
-- `query` (`QueryService`, `QueryRequest`, `QueryResponse`, `QueryConfig`, `QueryError`): a value of any type with a
-  `Schema`, made by `prompt.query`.
-- `agent` (`AgentService`, `AgentRequest`, `AgentResponse`, `AgentConfig`): a value with tools run, made by
-  `prompt.agent(tools*)`, beside the query over prompt, not above it (the user's choice, 2026-11-05). A query
-  (`PromptQueryService`) reads a type holding no stream once its response is whole (`ValueReader.whole`) and any
+- `query` (`QueryWorkflow`, `QueryResponse`, `QueryError`, `RunnableTool`): a value of any type with a `Schema`,
+  with tools run until it comes, made by `prompt.query[B]`: a `QueryWorkflow[F, A, B]`, a
+  `Workflow[F, A, QueryResponse[F, B]]` whose input is a `PromptRequest` unless `withInput[A]` names another
+  (said as its `Content`), set by `withTools`, `withMaxAttempts`, `withMaxIterations`, `withSchemaPrompt` and
+  `withContext(opening)`, each a copy (its `Settings` a private case class), with `value` (the value alone) and
+  `withHistory` (a chat: `(Conversation, A)` to `(Conversation, B)`, the history standing in place of the
+  context's conversation, through `QueryResponse.conversation`). The type is given where the query is made, as
+  `prompt.query` and `prompt.query[B]` could not both exist (an overload of a nullary method by its type
+  parameters is never chosen), which is why the services went in the same step. An input is said after the
+  context (`PromptRequest.after`: the context's messages first, its instructions and settings where the input
+  has none, the tools of both). A tuple's members are not converted by `into`, so a chat on text is
+  `withInput[String].withHistory`. A query
+  reads a type holding no stream once its response is whole (`ValueReader.asked`) and any
   other as the model emits it (`Emitter`), its schema prompt added once per conversation (`ValueReader.opening`), and
   gives the conversation as the model saw it last (`QueryResponse.conversation`). A query always ends with a value
-  (`value: A`): a response calling a tool is answered as an unreadable one is and asked again, never ended at (the
-  user: "it should be a retry"). The reading of a type holding no stream is shared, `PromptQueryService.read`, ending as its
-  `ValueReader.Outcomes` say: a query's at a value alone, an agent's round also at calls its `Toolbox` runs. An
-  agent (`PromptAgentService`) runs rounds over it (`PromptAgentService.rounds`): the tools run, the query sent again
-  going on from that conversation with their results, each round attempting afresh. A type holding a stream comes
-  through `emit`, for a query and an agent alike (`Emitter.read`, in core's CLAUDE.md), which runs its own rounds, an
-  agent's tools among them.
-Every service has one abstract method: `send` for `query` and `agent`, and `stream` for `api` and `prompt`, whose
-responses hold no type to carry a stream, where `send` is `stream` gathered. Every prompt streams on the wire, as
+  (`value: A`): a response calling a tool it does not run is answered as an unreadable one is and asked again, never
+  ended at (the user: "it should be a retry"). Every value is asked for by one loop, whatever its type and with tools or none:
+  `ValueReader.looped`, a `Workflow.loop` over one exchange, whose state (`Asking`) is the request as last sent, the
+  responses of this round, the rounds done and what its reader keeps. What differs by type is its `Reader` alone,
+  two methods: `exchange`, how a request is sent and read (`Whole`, a type holding no stream, sends it and takes
+  the whole response; `Emitter`, one holding a stream, streams it and answers its own tools, `emit` and `done`, as
+  each call arrives), and `verdict`, what follows a response (`Answered`; `Called`, each call with what its
+  reader told it already or `None` for a tool to run; `Again(why)`; `Failed(why)`). The loop does the rest alike:
+  a correction within the round (`ValueReader.corrected`), another round with each call's result told and what
+  lies before cached (`onwards`), the tools run (`Toolbox.run`), each round attempting afresh, and a failure
+  carrying every response of every round. Before 2026-12-12 `Emitter` ran rounds of its own (`round`, `turned`),
+  and a type holding no stream failed with its own round's responses alone, which the one loop made every
+  round's, as `QueryResponse.attempts` is. The readers still differ in what a call of a tool nobody runs means
+  (`Whole` asks again, counting an attempt; `Emitter` tells it there is none, `Emitter.unknown`) and in the last
+  round allowed (`Whole` asks again for the value; `Emitter` fails), both in their `verdict`.
+  0.9's `AgentResponse.iterations`, each round's responses apart, went with the services: `attempts` lists every
+  response in order, and nothing public groups them by round.
+Every service has one abstract method, `stream`, as does a workflow, `run`: `api` and `prompt` responses hold no
+type to carry a stream, and their `send` is `stream` gathered. Every prompt streams on the wire, as
 the user chose (2026-11-05): there is no whole request, nor any provider's decoder of a whole response, and
-`ApiRequest.streamed` stays only for the api's raw use and counting tokens, a plain POST. A request
-holds the one below's (`agentRequest.query.prompt.conversation`), and every `send` takes `into[ThatLayersRequest]`
-with conversions in the request's companion from text, a conversation and lower requests. A middleware is a function
+`ApiRequest.streamed` stays only for the api's raw use and counting tokens, a plain POST. A `send`, and a workflow's `run`, takes `into[ItsRequest]`,
+with conversions in the request's companion from text and a conversation. A middleware is a function
 from a service to one of its layer (`PromptService` and `ApiService` being single-abstract-method traits, a lambda is
 one). Configuration (`XConfig`) is what a service is built with, every field defaulted, and a request's `Option`s
 override it; nothing is nested as `Options`. Each layer's limit on requests to the one below is named for what they are (the user's choice, 2026-11-05):
-`ApiConfig.maxRetries` (after the first try), `PromptConfig.maxTokens`, `QueryConfig.maxAttempts`, listed as
-`QueryResponse.attempts`, and `AgentConfig.maxIterations`, listed as `AgentResponse.iterations`. Callers query for a
+`ApiConfig.maxRetries` (after the first try), `PromptConfig.maxTokens`, and a query's `withMaxAttempts` (three
+unless set) and `withMaxIterations`, both listed as `QueryResponse.attempts`. Callers query for a
 value of any type with a `Schema`, `String` included, as a uniform `QueryResponse[F, A]`: its `value` as soon as all
 but its streams is read, and its `attempts`, an `F[List[PromptResponse]]` of every response the query took
 (attempts, tool and `emit` rounds), once the last ends; the response is their summary, totalling them (`usage`,
@@ -78,7 +96,7 @@ that cannot stream reads a response's SSE body at once, so it still answers a ty
 a time. A response whose events end before the provider says it did
 fails as `ApiError.Malformed` (`ProviderPromptService.gathered`), as does a prompt Gemini blocked. A query needs `Async`, as it reads an emitted value's responses in a fiber of its own
 (unscoped, by the user's choice: read to the last once the value is given, unless `QueryResponse.cancel`, which the
-user asked for, cancels that fiber); tests in `SyncIO` ask through `Fixtures.askWhole`, which is `PromptAgentService.rounds` over `ValueReader.whole`
+user asked for, cancels that fiber); tests in `SyncIO` ask through `Fixtures.askWhole`, which is `ValueReader.asked`
 over a prompt service's `send`. Each provider is one object implementing `Provider` (`Anthropic`, `OpenAi`,
 `Gemini`, sharing `JsonHttp`), whose `private[iris]` members tell `HttpApiService` and `ProviderPromptService` all they need to know of it: its paths,
 request bodies, credentials, the conversations it refuses, how its responses read, and how it counts tokens.
@@ -90,11 +108,56 @@ taking a lookup let the key be read from the real environment while the provider
 (found in Themis's port, 2026-11-05). A key not configured is read from the provider's variable when its `ApiService`
 is made, and a request with none fails with `ApiError.Misconfigured`.
 
+- A `Workflow[F, A, B]` (`com.alecdorrington.iris.workflow`, in core) is a function from an `A` to an `F[B]` with
+  methods to put several together (`map`, `contramap`, `andThen`, `flatMap`, `zip`/`parZip`, `each`/`parEach`,
+  `eachStreamed`/`parEachStreamed`, `Workflow.of`, `sequential`, `parallel`, `loop`): the first step of the user's
+  design of 2026-12-12, by which the `query` and `agent` services became one step of a workflow. What the user decided, to hold
+  every later step to: a workflow records nothing, and a step hands the next its output alone, never its
+  history, a chat being a layer on top that passes the conversation on; `api` and `prompt` stay services; a tool
+  is a non-model process, never made from a workflow; a typed read with its retries belongs on one model call,
+  never on an aggregate; running tools until the model answers is one loop, replacing the hand-written ones; a
+  step's settings are named `withX`, and its output type is given where it is made. The steps still to come, in
+  order, each a pull request:
+  1. Done: the engine as one `Workflow.loop` (`ValueReader.asked`, above), which replaced `ValueReader.whole`,
+     `PromptAgentService.rounds` and `ValueReader.Outcomes` with every suite unchanged. Two independent loops
+     stacked, a read over a tool loop, were reviewed and rejected: a correction after a round lost its
+     `cacheAll`, correcting from the conversation with the reply left its tool calls unanswered, and the cap on
+     rounds became `maxIterations × maxAttempts`.
+  2. Done: `prompt.query[B]`, the `QueryWorkflow` above, with the services, their requests, configs and
+     `AgentResponse` removed, `RunnableTool` moved to `query`, the package `agent` gone, and every suite, README
+     and `CLAUDE.md` ported (0.10.0, README's *Upgrading from 0.9*).
+  3. Done: `emit` and `done` as tools of that loop, answered as their calls arrive, so `Emitter` keeps no loop
+     of its own, only its reading of elements, as the loop's `Reader` (above). One test changed: a failure
+     after rounds of tools carries every round's responses.
+  4. Done: `Action` (`Call`, `Sequential`, `Parallel`, in `query/Action.scala`), an aggregate of tool calls
+     run with no request between, given as one ordinary `RunnableTool` named `actions` (`Action.tool(tools*)`),
+     so the loop has no special case for it, and it runs through `Toolbox.run` as every call does. Its results
+     are one output in the action's shape, a call's a JSON string and a group's an array. A call names its
+     result with `as`, and a later call's string argument that is `$` and a name given by then is replaced by
+     that result (the proposal the user saw, never confirmed); any other string is passed as written, a name
+     nobody gave included, as a tool may rightly be told `$5`, so a misspelt name is not caught. One pure check
+     before anything runs refuses an unknown tool or a name given twice. Its arguments' schema is written by
+     hand as JSON, not derived, as each `Call`'s `arguments` are its own tool's raw `parameters`: one `Call`
+     case per tool in an `anyOf`, tagged as Iris tags every case, with each tool's `$defs` hoisted under
+     `tool.Name` and its `$ref`s rewritten, as two tools may each define a type of one name. Unverified
+     against a live model, Gemini's reading of a nested `anyOf` and of a tool taking nothing (an empty
+     `arguments` schema) above all.
+  5. `WorkflowDefinition` (`Query`, `Sequential`, `Parallel`, `Each`, `Repeated`), a workflow as data with a
+     `Schema`, which a model may write: checked once (tool names, worst-case steps) through `Schema.emap`, so the
+     query's own loop asks again, then run by `flatMap`. How text becomes a list for `Each`, how outputs join,
+     and what stops `Repeated` are not designed yet.
+  Not yet decided by the user: whether a step's result keeps every response (it does, as `QueryResponse`, so
+  totals stay); how a later action names an earlier output (built as proposed: `as`, then `"$name"` in a
+  string argument); whether `withContext` is the fixed opening (built so), and whether `withHistory` should say the
+  history after the context's messages rather than in their place; whether anything should group a query's
+  responses by round, as `iterations` did; one rule for a call of a tool nobody runs, which a type holding
+  no stream asks again after and one holding a stream answers as unknown, each now one line of its reader's
+  `verdict`.
 - Names are plain and of one sense (the user's 0.5.0 naming pass): never a name as readily taken for a verb as for
   what it names, as `Reply` and `Answer` were (`PromptRequest`, with its prefix, reads only as a thing), nor "assistant" (a message's owners are the user, the model and the tools, each provider naming them as
-  its API does). Public types take their layer's name (`ApiService`, `PromptRequest`, `QueryResponse`, `AgentConfig`;
+  its API does). Public types take their layer's name (`ApiService`, `PromptRequest`, `QueryResponse`, `QueryWorkflow`;
   the layers were named `api`, `prompt`, `query` and `agent` by the user, who rejected `model`, read as a data model,
-  and `wire`, `text`, `structured`), never `Llm`, and never a name sttp has too (`Response`, `RequestOptions`), as hosts
+  and `wire`, `text`, `structured`, and `agent` has since been folded into `query`), never `Llm`, and never a name sttp has too (`Response`, `RequestOptions`), as hosts
   import `sttp.client4.*` beside Iris. A conversation's messages are said by `userSays`, `modelSays` and `toolSays`. `Message.Model` hides the
   `Model` type under `import Message.*`, so owners are written `Message.Model` and `Message.User`.
 - Clients are stateless: no session identity reaches the provider, and a conversation's whole history travels with
@@ -116,7 +179,7 @@ is made, and a request with none fails with `ApiError.Misconfigured`.
   pass `RetryingApiService` a fixed draw. A transport failure or `TimedOut` is not sent again, as a request given up on
   may have been answered, and charged for.
   `PromptService.metered` (the user approved it for Code Switch's spending total) runs a host's function on each
-  response's `Usage` and `cost` at its `PromptEvent.Ended`: once per attempt and round of a query or an agent,
+  response's `Usage` and `cost` at its `PromptEvent.Ended`: once per attempt and round of a query,
   before it is read, and once for `warmCache`, `send` and `warmCache` being `stream` gathered (one stopped before its
   end reports nothing). The one policy Iris offers is opt-in: a `Budget` (the user asked for USD limits per session),
   a `Ref` of what was spent shared by every prompt service it `limits`, each refusing requests over `metered`, which
@@ -126,20 +189,19 @@ is made, and a request with none fails with `ApiError.Misconfigured`.
   limit, which in-flight requests may overshoot, never reset); a reply with no cost fails (`PromptError.Unpriced`)
   after the provider has charged for it, which is documented, not prevented (the user chose this over a flag
   saying whether a service can price, by which `limits` would refuse up front). Counting tokens is no prompt, so
-  is never refused. Each tool round and `emit` round of an agent is a prompt of its own, so is metered and
+  is never refused. Each tool round and `emit` round of a query is a prompt of its own, so is metered and
   checked: a `Budget` is what bounds the tool loop below by what it spends. Services themselves stay
-  stateless. Iris runs a tool only where the host hands an agent one with its implementation (`RunnableTool`), which
-  the user chose, as handing it over says it may run: the agent then runs any the model asks for alone (`Toolbox.runs`), tells
-  it their outputs and asks it to go on (`PromptAgentService.onwards`), each round's query with `maxAttempts` attempts of its
-  own. The rounds are as many as the model asks for unless the agent's own `maxIterations` (`AgentConfig`, or
-  `AgentRequest` for one) caps them, as the design gives every layer one: in the last round allowed, a call is asked
-  again, as a query asks again after any, so the value still comes (`PromptAgentService.rounds`), and a value
-  given through `emit` fails (`Emitter.turned`). Uncapped is
+  stateless. Iris runs a tool only where the host hands a query one with its implementation (`RunnableTool`, `withTools`), which
+  the user chose, as handing it over says it may run: the query then runs any the model asks for alone (`Toolbox.runs`), tells
+  it their outputs and asks it to go on (`ValueReader.looped`), each round with `maxAttempts` attempts of its
+  own. The rounds are as many as the model asks for unless the query's own `withMaxIterations` caps them, as the design gives every layer one: in the last round allowed, a call is asked
+  again, as a query asks again after any, so the value still comes (`Whole.verdict`), and a value
+  given through `emit` fails (`Emitter.verdict`). Uncapped is
   the default, as the user chose to bound a runaway loop by what it spends, through a metered prompt service, a
   count of rounds saying little of cost. A host running tools itself offers them in `PromptRequest.tools` and reads
-  `PromptResponse.toolCalls` from the prompt layer, as a query or agent asks again after a call of a tool it does not
+  `PromptResponse.toolCalls` from the prompt layer, as a query asks again after a call of a tool it does not
   run. A value holding a stream comes through two tools of Iris's own, `emit` and `done`, with tools run or not
-  (the user's design, 2026-12-06, in core's CLAUDE.md), so the model can call an agent's tools between its
+  (the user's design, 2026-12-06, in core's CLAUDE.md), so the model can call a query's tools between its
   elements: measured on Haiku 4.5 with the earlier `emit`, one element a call, it batches emits per reply and
   interleaves lookups as told. In the reply giving its last element the model calls
   `done` (the user chose a tool of its own over a flag on `emit`), and that reply ends the value
@@ -154,7 +216,7 @@ is made, and a request with none fails with `ApiError.Misconfigured`.
   nothing (`properties` empty, and `additionalProperties` absent or `false`) with no `parameters`;
   a map's schema, or one with no `properties` at all, is sent as it is.
   Each request after a round (and any correction after one) closes with a breakpoint of Iris's own
-  (`PromptRequest.cacheAll`, added by `ProviderPromptService` as it is sent, so the conversation an agent goes on with holds
+  (`PromptRequest.cacheAll`, added by `ProviderPromptService` as it is sent, so the conversation a query goes on with holds
   none and the mark moves on), so
   it reads the earlier rounds from the cache and writes only its own, where N rounds once cost O(N²) uncached input.
   Only the newest end is marked, as Anthropic finds the previous write itself, up to 20 blocks back, a run of
@@ -206,7 +268,7 @@ is made, and a request with none fails with `ApiError.Misconfigured`.
   once its `inputTokens` exceed it (Claude Haiku 5.5 over 100K, GPT-5.6 and later over 272K, Gemini 2.5 Pro over
   200K). Figures go through `Provider.usd` and derived ones are worked out in `BigDecimal`, never `Double`.
   `ProviderPromptService` prices each response as it ends, by the effect's `Clock`, at `PromptConfig.rates`, else
-  those listed, so `PromptResponse.cost` is per request, summed over a query or an agent only where every response
+  those listed, so `PromptResponse.cost` is per request, summed over a query only where every response
   has one, and `None` for an `Other` model with no rates configured. Iris prices nothing it does not send: batch,
   priority or fast mode, data residency, server tools. `/update-iris` keeps the rates current.
   Money is a `Usd` (an `amount: BigDecimal`), never a bare number, and Iris converts no currency, as every provider
