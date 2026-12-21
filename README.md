@@ -72,7 +72,7 @@ import com.alecdorrington.iris.agent.*
 import com.alecdorrington.iris.anthropic.AnthropicModel
 import com.alecdorrington.iris.query.*
 
-AnthropicModel.ClaudeSonnet5_5.prompt[IO]().use: prompt =>
+AnthropicModel.ClaudeSonnet5_6.prompt[IO]().use: prompt =>
   prompt.agent(dictionary).send[Review]("Review this essay: ...")
 ```
 
@@ -115,7 +115,7 @@ the response's visible and thinking tokens. A count the provider does not report
 apart, is `0`. `inputTokens`, `cachedTokens` and `outputTokens` total them, and usages add up with `+`.
 
 > [!NOTE]
-> Anthropic's newer models, the default `ClaudeSonnet5_5` among them, no longer accept sampling
+> Anthropic's newer models, the default `ClaudeSonnet5_6` among them, no longer accept sampling
 > parameters and reject a request which carries them. Iris omits `temperature` and top-p for those
 > models, and for any Anthropic model it does not list, rather than let the request fail. OpenAI
 > says to leave both out of a request to GPT-6.2 Astra or Sol, so Iris omits them for those, and

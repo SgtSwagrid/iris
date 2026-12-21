@@ -20,7 +20,7 @@ object Anthropic extends Provider:
 
   override val origin: String = "https://api.anthropic.com"
 
-  override def defaultModel: AnthropicModel = AnthropicModel.ClaudeSonnet5_5
+  override def defaultModel: AnthropicModel = AnthropicModel.ClaudeSonnet5_6
 
   override def model(id: String): Option[AnthropicModel] = AnthropicModel.of(id)
 
@@ -152,11 +152,13 @@ object Anthropic extends Provider:
       Some(priced(10, 0.25, 50))
     case AnthropicModel.ClaudeFable5 | AnthropicModel.ClaudeMythos5 =>
       Some(priced(10, 1, 50))
-    case AnthropicModel.ClaudeOpus5_5 => Some(priced(4, 0.20, 20))
+    case AnthropicModel.ClaudeOpus5_6 | AnthropicModel.ClaudeOpus5_5 =>
+      Some(priced(4, 0.20, 20))
     case AnthropicModel.ClaudeOpus5 | AnthropicModel.ClaudeOpus4_8 |
       AnthropicModel.ClaudeOpus4_7 | AnthropicModel.ClaudeOpus4_6 =>
       Some(priced(5, 0.50, 25))
-    case AnthropicModel.ClaudeSonnet5_5 => Some(priced(2, 0.10, 10))
+    case AnthropicModel.ClaudeSonnet5_6 | AnthropicModel.ClaudeSonnet5_5 =>
+      Some(priced(2, 0.10, 10))
     case AnthropicModel.ClaudeSonnet5   => Some(priced(2, 0.20, 10))
     case AnthropicModel.ClaudeSonnet4_6 => Some(priced(3, 0.30, 15))
     case AnthropicModel.ClaudeHaiku5_5  =>
