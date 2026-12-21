@@ -220,8 +220,10 @@ is made, and a request with none fails with `ApiError.Misconfigured`.
   texts. Callers never write a separator of their own between parts.
   `JsonHttp.plain` joins parts already separated, and `Message.text` joins text parts with the same blank line.
 - `PromptRequest.effort` (`Effort`, `Low` to `Max`) is sent as Anthropic's `output_config.effort`, OpenAI's
-  `reasoning_effort` (`Max` as `max`, or as `high` on the models in `OpenAi.cappedAtHigh`, such as `gpt-5`) and Gemini's `generationConfig.thinkingConfig.thinkingBudget`
-  (fixed amounts within every thinking Gemini model's range). Iris never chooses one, and a model that cannot take one
+  `reasoning_effort` (`Max` as `max`, or as `high` on the models in `OpenAi.cappedAtHigh`, such as `gpt-5`) and Gemini's `generationConfig.thinkingConfig.thinkingLevel`
+  (`Max` as `xhigh`, or as `high` on the models in `Gemini.cappedAtHigh`, such as Gemini 4 Carbon), but its
+  `thinkingBudget` to the Gemini 2.5 models in `Gemini.budgeted`, which refuse a level (fixed amounts within their
+  range); Gemini 4 deprecates budgets, and an unlisted model is taken to take a level. Iris never chooses one, and a model that cannot take one
   refuses the request; retrying at a lower effort is the host's to do.
 
 See [README.md](README.md) for usage.

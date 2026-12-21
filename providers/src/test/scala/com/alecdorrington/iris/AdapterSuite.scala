@@ -264,6 +264,52 @@ class AdapterSuite extends FunSuite:
       Some(4_096),
     )
 
+  /** The thinking Gemini is asked of a model for an effort. */
+  private def thought(model: ProviderModel, effort: Effort): Json = Gemini
+    .body(
+      model,
+      conversation,
+      settings(PromptRequest(conversation, effort = Some(effort))),
+    )
+    .hcursor
+    .downField("generationConfig")
+    .downField("thinkingConfig")
+    .focus
+    .getOrElse(Json.Null)
+
+  test(
+    "gemini is asked for a thinking level, its most, or a budget of gemini 2.5",
+  ):
+    assertEquals(
+      thought(
+        GeminiModel.Gemini4Hydrogen,
+        Effort.Medium,
+      ),
+      Json.obj("thinkingLevel" -> Json.fromString("medium")),
+    )
+    assertEquals(
+      thought(
+        GeminiModel.Gemini4Hydrogen,
+        Effort.Max,
+      ),
+      Json.obj("thinkingLevel" -> Json.fromString("xhigh")),
+    )
+    assertEquals(
+      thought(
+        Gemini.model("gemini-next").get,
+        Effort.Max,
+      ),
+      Json.obj("thinkingLevel" -> Json.fromString("xhigh")),
+    )
+    assertEquals(
+      thought(GeminiModel.Gemini4Carbon, Effort.Max),
+      Json.obj("thinkingLevel" -> Json.fromString("high")),
+    )
+    assertEquals(
+      thought(GeminiModel.Gemini2_5Pro, Effort.Max),
+      Json.obj("thinkingBudget" -> Json.fromInt(24_576)),
+    )
+
   /** The reasoning effort OpenAI is asked of a model for the most effort. */
   private def most(model: ProviderModel): Option[String] = OpenAi
     .body(
