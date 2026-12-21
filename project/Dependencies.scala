@@ -9,7 +9,7 @@ object Dependencies:
     val circe      = "0.14.17"
     val cats       = "2.13.0"
     val catsEffect = "3.7.1"
-    val munit      = "1.3.6"
+    val munit      = "1.3.7"
     val fs2        = "3.16.0"
 
   lazy val sttpClient = libraryDependencies ++= Seq(
