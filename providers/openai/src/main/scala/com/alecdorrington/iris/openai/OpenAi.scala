@@ -81,11 +81,7 @@ object OpenAi extends Provider:
     "organization_usage_limit_exceeded",
   )
 
-  /**
-    * As https://developers.openai.com/api/docs/pricing gives them. GPT-5.6
-    * Sol's are promotional, until November 30, 2026, and OpenAI has not said
-    * what they are after.
-    */
+  /** As https://developers.openai.com/api/docs/pricing gives them. */
   override private[iris] def rates
     (model: ProviderModel, at: FiniteDuration)
     : Option[Rates] = model match
@@ -94,7 +90,7 @@ object OpenAi extends Provider:
     case OpenAiModel.Gpt6_2Sol   => Some(writing(2, 0.10, 10))
     case OpenAiModel.Gpt6_1Sol   => Some(writing(2, 0.10, 10))
     case OpenAiModel.Gpt6Sol     => Some(writing(2, 0.20, 10))
-    case OpenAiModel.Gpt5_6Sol   => Some(writing(4, 0.40, 20))
+    case OpenAiModel.Gpt5_6Sol   => Some(writing(5, 0.50, 30))
     case OpenAiModel.Gpt6_1Terra => Some(writing(1, 0.05, 5))
     case OpenAiModel.Gpt5_6Terra => Some(writing(2, 0.20, 12))
     case OpenAiModel.Gpt6Luna    => Some(writing(0.10, 0.01, 0.50))

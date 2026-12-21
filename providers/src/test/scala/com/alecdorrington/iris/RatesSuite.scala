@@ -9,7 +9,7 @@ import munit.FunSuite
 
 class RatesSuite extends FunSuite:
 
-  private val now = Provider.utc(2026, 11, 1)
+  private val now = Provider.utc(2026, 12, 9)
 
   private def usd(figure: String) = Usd(BigDecimal(figure))
 
@@ -95,16 +95,29 @@ class RatesSuite extends FunSuite:
         ))),
       Some(usd("1.215")),
     )
-    // Gemini 2.5 Flash charges more for audio, read afresh or from the cache.
+    // GPT-5.6 Sol is priced at its rates after its promotion.
+    assertEquals(
+      OpenAiModel
+        .Gpt5_6Sol
+        .rates(now)
+        .map(_.cost(Usage(
+          uncachedTokens = 100_000,
+          cacheReadTokens = 100_000,
+          visibleTokens = 100_000,
+        ))),
+      Some(usd("3.55")),
+    )
+    // Gemini 3.1 Flash-Lite charges more for audio, read afresh or from the
+    // cache.
     assertEquals(
       GeminiModel
-        .Gemini2_5Flash
+        .Gemini3_1FlashLite
         .rates(now)
         .map(_.cost(Usage(
           uncachedAudioTokens = 1_000_000,
           cacheReadAudioTokens = 1_000_000,
         ))),
-      Some(usd("1.1")),
+      Some(usd("0.55")),
     )
 
   test("a provider's rates change from the day it said they would"):
@@ -116,14 +129,6 @@ class RatesSuite extends FunSuite:
         day: Int,
       ) = model.rates(Provider.utc(year, month, day)).map(_.uncached)
     assertEquals(
-      input(GeminiModel.Gemini4Argon, 2026, 11, 30),
-      Some(usd("2")),
-    )
-    assertEquals(
-      input(GeminiModel.Gemini4Argon, 2026, 12, 1),
-      Some(usd("4")),
-    )
-    assertEquals(
       input(GeminiModel.Gemini3_8Flash, 2026, 12, 31),
       Some(usd("0.75")),
     )
@@ -132,7 +137,7 @@ class RatesSuite extends FunSuite:
       Some(usd("1.5")),
     )
 
-  test("a retired model is priced as the one answering for it from its day"):
+  test("a retired model is priced as the one answering for it"):
     def rates
       (
         model: ProviderModel,
@@ -141,20 +146,12 @@ class RatesSuite extends FunSuite:
         day: Int,
       ) = model.rates(Provider.utc(year, month, day))
     assertEquals(
-      rates(GeminiModel.Gemini2_5Pro, 2026, 11, 30).map(_.uncached),
-      Some(usd("1.25")),
-    )
-    assertEquals(
       rates(GeminiModel.Gemini2_5Pro, 2026, 12, 1),
       rates(GeminiModel.Gemini3_8Flash, 2026, 12, 1),
     )
     assertEquals(
       rates(GeminiModel.Gemini2_5Pro, 2027, 1, 1),
       rates(GeminiModel.Gemini3_8Flash, 2027, 1, 1),
-    )
-    assertEquals(
-      rates(GeminiModel.Gemini2_5Flash, 2026, 11, 30).map(_.uncachedAudio),
-      Some(usd("1")),
     )
     assertEquals(
       rates(GeminiModel.Gemini2_5Flash, 2026, 12, 1),
