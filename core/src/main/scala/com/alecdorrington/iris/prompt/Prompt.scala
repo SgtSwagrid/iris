@@ -319,7 +319,7 @@ enum PromptError(message: String) extends Exception(message):
   * One exchange of text with the model: a conversation in, the model's next
   * message out. Its one method, [[stream]], is what an implementation or a
   * middleware writes, which [[send]] gathers. A service is made by its model,
-  * as `Model.ClaudeSonnet5_5.prompt[IO]()`.
+  * as `Model.ClaudeSonnet5_6.prompt[IO]()`.
   *
   * {{{
   * Model.ClaudeHaiku5_5.prompt[IO]().use(_.send("Hello!")).map(_.text)
