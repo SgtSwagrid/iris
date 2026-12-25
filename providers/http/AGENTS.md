@@ -1,8 +1,8 @@
-# CLAUDE.md
+# AGENTS.md
 
 What every provider shares over HTTP (`iris-http`): the `api` layer (`ApiService`, `HttpApiService`, `RetryingApiService`), the
 `Provider` and `ProviderModel` traits, the prompt service over a provider's API (`ProviderPromptService`), and `Platform`,
-the only code of one platform's. The repository's [CLAUDE.md](../../CLAUDE.md) describes the whole, and each
+the only code of one platform's. The repository's [AGENTS.md](../../AGENTS.md) describes the whole, and each
 provider's module what is particular to it.
 
 - Every `Provider` must normalise what it returns: the reply text, a `StopReason` (unknown labels kept as `Other`) and

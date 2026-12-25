@@ -1,7 +1,7 @@
-# CLAUDE.md
+# AGENTS.md
 
 Iris's core (`iris-core`): the `prompt`, `query` and `agent` layers, conversations, usage, money and schemas, with no
-provider, no HTTP and no code of one platform's. The repository's [CLAUDE.md](../CLAUDE.md) describes the whole, and
+provider, no HTTP and no code of one platform's. The repository's [AGENTS.md](../AGENTS.md) describes the whole, and
 what every module shares.
 
 - `QueryService.send[A : Schema]` reads every type one way, `String` included, and always gives a

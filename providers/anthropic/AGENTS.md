@@ -1,8 +1,8 @@
-# CLAUDE.md
+# AGENTS.md
 
 Anthropic's provider (`iris-anthropic`): `Anthropic`, the `Provider` speaking the Messages API, and its models,
-`AnthropicModel`. What every provider must do is in [http/CLAUDE.md](../http/CLAUDE.md), and how caching, usage,
-rates and effort are sent by each provider in the repository's [CLAUDE.md](../../CLAUDE.md).
+`AnthropicModel`. What every provider must do is in [http/AGENTS.md](../http/AGENTS.md), and how caching, usage,
+rates and effort are sent by each provider in the repository's [AGENTS.md](../../AGENTS.md).
 
 - What its models differ in is kept here as sets of the older cases that differ from the newest (`sampling`,
   `prefilling`), so that `AnthropicModel.Other` is taken to be as new as the newest.

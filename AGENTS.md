@@ -1,4 +1,4 @@
-# CLAUDE.md
+# AGENTS.md
 
 This file provides guidance to [Claude Code](https://claude.com/product/claude-code) when working with code in this repository.
 It is not intended for human eyes.
@@ -26,7 +26,7 @@ version (the user's design, 2026-11-04, written up at https://claude.ai/artifact
 - `providers/` (`iris-providers`, its sources in `providers/src`): every provider, and `Providers`, which chooses one
   at runtime. Its tests are those of everything a provider takes part in; core's own are in `core/src/test`.
 
-Each module has a CLAUDE.md of its own for what is particular to it. Packages follow the layers: the vocabulary they
+Each module has an AGENTS.md of its own for what is particular to it. Packages follow the layers: the vocabulary they
 share (`Conversation`, `Message` and its parts, `Usage`, `Usd`, `Rates`, `MediaType`) is in `com.alecdorrington.iris`,
 then `.api`, `.prompt`, `.query` and `.agent`, a package per provider, and `.providers`. A source in a subpackage
 opens with chained package clauses (`package com.alecdorrington.iris`, then `package query`), so that the root's
@@ -55,7 +55,7 @@ from the one below, with a request, a response, a configuration and errors of it
   `ValueReader.Outcomes` say: a query's at a value alone, an agent's round also at calls its `Toolbox` runs. An
   agent (`PromptAgentService`) runs rounds over it (`PromptAgentService.rounds`): the tools run, the query sent again
   going on from that conversation with their results, each round attempting afresh. A type holding a stream comes
-  through `emit`, for a query and an agent alike (`Emitter.read`, in core's CLAUDE.md), which runs its own rounds, an
+  through `emit`, for a query and an agent alike (`Emitter.read`, in core's AGENTS.md), which runs its own rounds, an
   agent's tools among them.
 Every service has one abstract method: `send` for `query` and `agent`, and `stream` for `api` and `prompt`, whose
 responses hold no type to carry a stream, where `send` is `stream` gathered. Every prompt streams on the wire, as
@@ -139,13 +139,13 @@ is made, and a request with none fails with `ApiError.Misconfigured`.
   count of rounds saying little of cost. A host running tools itself offers them in `PromptRequest.tools` and reads
   `PromptResponse.toolCalls` from the prompt layer, as a query or agent asks again after a call of a tool it does not
   run. A value holding a stream comes through two tools of Iris's own, `emit` and `done`, with tools run or not
-  (the user's design, 2026-12-06, in core's CLAUDE.md), so the model can call an agent's tools between its
+  (the user's design, 2026-12-06, in core's AGENTS.md), so the model can call an agent's tools between its
   elements: measured on Haiku 4.5 with the earlier `emit`, one element a call, it batches emits per reply and
   interleaves lookups as told. In the reply giving its last element the model calls
   `done` (the user chose a tool of its own over a flag on `emit`), and that reply ends the value
   with no request after it, unless it also asks for another tool, has an emission refused (`Turn.settled`), or has
   yet to give `root` its element, when `done` is told it was not taken (`Emitter.unfinished`) and the value goes
-  on. `done` naming a stream ends that one alone (in core's CLAUDE.md), and a reply leaving none going ends the
+  on. `done` naming a stream ends that one alone (in core's AGENTS.md), and a reply leaving none going ends the
   value as `done` does. Measured on Haiku 4.5 and 5.5 (2026-10-31, 16 runs), `done` came with the last emit
   every time, never early, sparing the request each value otherwise ends with to hear the model stop. What
   each call is told is kept aligned with the calls (`Turn.told`), never by id, which Gemini repeats. Tools for the host to run are refused beside `emit`

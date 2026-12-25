@@ -1,8 +1,8 @@
-# CLAUDE.md
+# AGENTS.md
 
 Every provider (`iris-providers`), and `Providers`, which chooses a provider and model at runtime, as from the
 environment. Its tests are those of everything a provider takes part in, with core's example types (`test->test`).
-The repository's [CLAUDE.md](../CLAUDE.md) describes the whole, and [http/CLAUDE.md](http/CLAUDE.md) what every
+The repository's [AGENTS.md](../AGENTS.md) describes the whole, and [http/AGENTS.md](http/AGENTS.md) what every
 provider must do.
 
 - Models are cases of their provider's own type (`AnthropicModel`, `OpenAiModel`, `GeminiModel`, each a

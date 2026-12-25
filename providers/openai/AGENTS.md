@@ -1,8 +1,8 @@
-# CLAUDE.md
+# AGENTS.md
 
 OpenAI's provider (`iris-openai`): `OpenAi`, the `Provider` speaking the Chat Completions API, and its models,
-`OpenAiModel`. What every provider must do is in [http/CLAUDE.md](../http/CLAUDE.md), and how caching, usage, rates
-and effort are sent by each provider in the repository's [CLAUDE.md](../../CLAUDE.md).
+`OpenAiModel`. What every provider must do is in [http/AGENTS.md](../http/AGENTS.md), and how caching, usage, rates
+and effort are sent by each provider in the repository's [AGENTS.md](../../AGENTS.md).
 
 - `sampling` holds the models that still take `temperature` and `top_p`: every listed one before GPT-6.2, whose guide
   says to leave both out of a Chat Completions request. An unlisted model gets neither, a proxy's own included.
