@@ -1,8 +1,8 @@
+import org.scalajs.jsenv.nodejs.NodeJSEnv
 import sbt._
 import sbt.Keys._
 import sbtunidoc.BaseUnidocPlugin.autoImport.*
 import sbtunidoc.ScalaUnidocPlugin
-import org.scalajs.jsenv.nodejs.NodeJSEnv
 
 val scala3 = "3.9.0"
 
@@ -37,9 +37,9 @@ def module(matrix: ProjectMatrix, directory: String): ProjectMatrix = matrix
     scalaVersions = Seq(scala3),
     // So that a test may collect garbage, as `CollectionSuite` does.
     settings = Seq(
-      Test / jsEnv := Def.uncached(
-        new NodeJSEnv(NodeJSEnv.Config().withArgs(List("--expose-gc"))),
-      ),
+      Test / jsEnv := Def.uncached(new NodeJSEnv(
+        NodeJSEnv.Config().withArgs(List("--expose-gc")),
+      )),
     ),
   )
 
@@ -53,35 +53,46 @@ lazy val irisCore = module(projectMatrix.in(file("core")), "core").settings(
 // The api layer, and what every provider shares over HTTP: requests go through
 // the JDK's HTTP client on the JVM and the Fetch API in JavaScript, each chosen
 // by its platform's own `Platform`.
-lazy val irisHttp =
-  module(projectMatrix.in(file("providers/http")), "providers/http")
-    .dependsOn(irisCore)
-    .settings(Dependencies.sttpClient)
+lazy val irisHttp = module(
+  projectMatrix.in(file("providers/http")),
+  "providers/http",
+).dependsOn(irisCore).settings(Dependencies.sttpClient)
 
-lazy val irisAnthropic =
-  module(projectMatrix.in(file("providers/anthropic")), "providers/anthropic")
-    .dependsOn(irisHttp)
+lazy val irisAnthropic = module(
+  projectMatrix.in(file("providers/anthropic")),
+  "providers/anthropic",
+).dependsOn(irisHttp)
 
-lazy val irisOpenAi =
-  module(projectMatrix.in(file("providers/openai")), "providers/openai")
-    .dependsOn(irisHttp)
+lazy val irisOpenAi = module(
+  projectMatrix.in(file("providers/openai")),
+  "providers/openai",
+).dependsOn(irisHttp)
 
-lazy val irisGemini =
-  module(projectMatrix.in(file("providers/gemini")), "providers/gemini")
-    .dependsOn(irisHttp)
+lazy val irisGemini = module(
+  projectMatrix.in(file("providers/gemini")),
+  "providers/gemini",
+).dependsOn(irisHttp)
 
 // Every provider, and choosing one at runtime. Its tests reach every module,
 // and core's example types.
-lazy val irisProviders = module(projectMatrix.in(file("providers")), "providers")
-  .dependsOn(
-    irisAnthropic,
-    irisOpenAi,
-    irisGemini,
-    irisCore % "test->test",
-  )
+lazy val irisProviders = module(
+  projectMatrix.in(file("providers")),
+  "providers",
+).dependsOn(
+  irisAnthropic,
+  irisOpenAi,
+  irisGemini,
+  irisCore % "test->test",
+)
 
-lazy val modules =
-  Seq(irisCore, irisHttp, irisAnthropic, irisOpenAi, irisGemini, irisProviders)
+lazy val modules = Seq(
+  irisCore,
+  irisHttp,
+  irisAnthropic,
+  irisOpenAi,
+  irisGemini,
+  irisProviders,
+)
 
 lazy val irisRoot = project
   .in(file("."))
