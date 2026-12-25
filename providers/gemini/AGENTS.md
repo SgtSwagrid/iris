@@ -1,9 +1,9 @@
-# CLAUDE.md
+# AGENTS.md
 
 Google's Gemini API (`iris-gemini`): `Gemini`, the `Provider` speaking it, and its models, `GeminiModel`. It is named
 after the API, so that Vertex AI could be a module of its own. What every provider must do is in
-[http/CLAUDE.md](../http/CLAUDE.md), and how caching, usage, rates and effort are sent by each provider in the
-repository's [CLAUDE.md](../../CLAUDE.md).
+[http/AGENTS.md](../http/AGENTS.md), and how caching, usage, rates and effort are sent by each provider in the
+repository's [AGENTS.md](../../AGENTS.md).
 
 - A model may be named after `models/`, as Gemini lists them, which `GeminiModel.of` drops.
 - It leaves out every count of `0` (protobuf's JSON), so a count left out is `0`, never unknown.
