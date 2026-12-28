@@ -229,10 +229,10 @@ See [README.md](README.md) for usage.
 ### Where this code lives
 
 Iris is developed here: make every change in this repository, by pull request. The shared configuration (workflows,
-Scalafmt, IDE settings, `project/plugins-common.sbt`, `project/plugins-library.sbt`, `LICENSE.md`, `CONTRIBUTING.md`)
+Scalafmt, IDE settings, `project/plugins-common.sbt`, `project/plugins-library.sbt`, `LICENSE.md`, `.github/CONTRIBUTING.md`)
 is synced into it from [Scala Library Config](https://github.com/SgtSwagrid/scala-library-config) by
 [GitHub Graph](https://github.com/SgtSwagrid/github-graph), which overwrites local edits, so change those files there.
-`build.sbt`, `release.sbt`, `project/Dependencies.scala`, `project/plugins-scalajs.sbt`, `README.md`, this file and the
+`build.sbt`, `project/Dependencies.scala`, `project/plugins-scalajs.sbt`, `README.md`, this file and the
 sources belong to the library.
 
 Other projects use Iris as a dependency from Maven Central, never from source, so a change one of them needs reaches
@@ -285,8 +285,6 @@ it only through a release (below).
 
 - When the user asks for help with a compilation or type error, start by running `sbt compile` to see the error for yourself.
   If there are many errors, making it unclear which one the user is referring to, ask them to clarify, and then focus only on that issue.
-- IntelliJ MCP integration is active. When a request seems to implicitly refer to something the user is looking at, always check
-  `mcp__ide__getDiagnostics` first to see which file(s) are open and get associated diagnostics (errors, warnings, and info hints with line numbers).
 
 #### Testing
 
