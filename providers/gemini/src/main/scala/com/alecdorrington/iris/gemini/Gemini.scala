@@ -20,7 +20,7 @@ object Gemini extends Provider:
 
   override val origin: String = "https://generativelanguage.googleapis.com"
 
-  override def defaultModel: GeminiModel = GeminiModel.Gemini4Hydrogen
+  override def defaultModel: GeminiModel = GeminiModel.GeminiHelium
 
   override def model(id: String): Option[GeminiModel] = GeminiModel.of(id)
 
@@ -102,7 +102,7 @@ object Gemini extends Provider:
         else priced(4.00, 0.20, 4.00, 0.20, 20.00),
       )
     case GeminiModel.Gemini4Neon => Some(priced(3.00, 0.15, 3.00, 0.15, 15.00))
-    case GeminiModel.Gemini4Hydrogen =>
+    case GeminiModel.GeminiHelium | GeminiModel.Gemini4Hydrogen =>
       Some(priced(1.50, 0.075, 1.50, 0.075, 7.50))
     case GeminiModel.Gemini3_8Flash | GeminiModel.Gemini3_6Flash => Some(
         if at < Provider.utc(2027, 1, 1) then

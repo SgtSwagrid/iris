@@ -5,7 +5,7 @@ import com.alecdorrington.iris.api.ProviderModel
 
 /**
   * A model Anthropic serves: one Iris lists, as
-  * [[AnthropicModel.ClaudeSonnet5_5]], or another named by
+  * [[AnthropicModel.ClaudeSonnet5_6]], or another named by
   * [[AnthropicModel.of]].
   */
 sealed trait AnthropicModel extends ProviderModel:
@@ -34,6 +34,8 @@ object AnthropicModel:
 
     case ClaudeMythos5 extends Listed("claude-mythos-5")
 
+    case ClaudeOpus5_6 extends Listed("claude-opus-5-6")
+
     case ClaudeOpus5_5 extends Listed("claude-opus-5-5")
 
     case ClaudeOpus5 extends Listed("claude-opus-5")
@@ -43,6 +45,8 @@ object AnthropicModel:
     case ClaudeOpus4_7 extends Listed("claude-opus-4-7")
 
     case ClaudeOpus4_6 extends Listed("claude-opus-4-6")
+
+    case ClaudeSonnet5_6 extends Listed("claude-sonnet-5-6")
 
     case ClaudeSonnet5_5 extends Listed("claude-sonnet-5-5")
 

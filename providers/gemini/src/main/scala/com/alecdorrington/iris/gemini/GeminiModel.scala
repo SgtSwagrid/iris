@@ -27,6 +27,8 @@ object GeminiModel:
 
     case Gemini4Neon extends Listed("gemini-4-neon")
 
+    case GeminiHelium extends Listed("gemini-helium")
+
     case Gemini4Hydrogen extends Listed("gemini-4-hydrogen")
 
     case Gemini3_8Flash extends Listed("gemini-3.8-flash")

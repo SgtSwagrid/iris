@@ -21,6 +21,8 @@ object OpenAiModel:
     */
   enum Listed(val id: String) extends OpenAiModel:
 
+    case Gpt6_3Astra extends Listed("gpt-6.3-astra")
+
     case Gpt6_2Astra extends Listed("gpt-6.2-astra")
 
     case Gpt6Astra extends Listed("gpt-6-astra")
