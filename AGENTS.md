@@ -87,7 +87,7 @@ Anything provider-specific goes there, never in the services. `Providers.from` r
 its `ApiConfig` and its `PromptConfig` together, with the token limit when `LLM_MAX_TOKENS` is unset a parameter,
 for hosts whose responses run longer; `Providers.variables` names them all. One reader, as three readers each
 taking a lookup let the key be read from the real environment while the provider was chosen by the lookup's
-(found in Themis's port, 2026-11-05). A key not configured is read from the provider's variable when its `ApiService`
+(found when an application was ported, 2026-11-05). A key not configured is read from the provider's variable when its `ApiService`
 is made, and a request with none fails with `ApiError.Misconfigured`.
 
 - Names are plain and of one sense (the user's 0.5.0 naming pass): never a name as readily taken for a verb as for
@@ -235,8 +235,8 @@ is synced into it from [Scala Library Config](https://github.com/SgtSwagrid/scal
 `build.sbt`, `project/Dependencies.scala`, `project/plugins-scalajs.sbt`, `README.md`, this file and the
 sources belong to the library.
 
-Other projects use Iris as a dependency from Maven Central, never from source, so a change one of them needs reaches
-it only through a release (below).
+Other projects build Iris from source, at the commit of `main` their own build names, so a change one of them needs
+reaches it once it is on `main` here and their commit is moved there. A release is only needed to publish it.
 
 ### Build
 
@@ -262,22 +262,9 @@ it only through a release (below).
    (the installation line, then what is Changed, Added and Fixed). `publish.yml` then publishes every module's
    artifacts (`iris-core_3` to `iris-providers_sjs1_3`) to Maven Central through `sbt-ci-release`, which takes the version from the tag, and `docs.yml`
    publishes the Scaladoc at [alecdorrington.com/iris](https://alecdorrington.com/iris/).
-3. Once Maven Central serves the new version, bump it in each project using Iris, by pull request there. Their
-   Scala Steward would otherwise propose it on its next weekly run. A version that breaks callers needs their code
-   changed too, as README's *Upgrading* section says. For 0.3.0, as found in review: Themis passes requests on
-   with `super.send` in `Throttle`, `Allowances` and `Recall` (whose replies are `Answer[Nothing]`), asks where it
-   sent in `ComparisonService`, `EvaluationService`, `TaskImportService` and `TranscriptionService`, reading
-   `value`, its `MaxTokens` branches (`TranscriptionService`, `EvaluationService`) become `Unreadable` cases,
-   and its test fakes override the protected `send`. Codeswitch's `Translator` asks `ask[List[String]]` and drops
-   its own array parsing and JSON-format prompt, and its `explain` takes `Unreadable`. For 0.5.0, Themis's
-   `Allowances.cost` reads `response.usage` where it folded over it, dropping its guess of a token per character for a
-   reply with none, and its tests (`AllowancesSuite`, `TaskEvaluationSuite`) make `Usage` by name, not `Some`; both
-   projects take every rename of README's *Upgrading from 0.4* table, their wrappers overriding `send(request)` and
-   their fakes `countTokens(request)`, and read an ask's `responses` (or its `usage` and `cost` totals) where they
-   read the answer's own fields. Code Switch, still on 0.3, also needs `Async` where it asks (five helpers take
-   `MonadThrow`) and 0.4's `Structured` as `Schema`. Themis also needs a `MediaType` for each `MessagePart.Media`, its
-   own role names where it read `Role.code`, `warmCache(request)` in its overrides, and `Chat(instructions = …)` where
-   it wrote `system = …` (nine places).
+3. Projects using Iris build it from source, so each takes the change by moving the commit of this repository its
+   build names to a commit of `main`, by pull request there. Scala Steward does not move commits. A change that breaks
+   callers needs their code changed too, as README's *Upgrading* section says.
 
 ## Instructions
 
